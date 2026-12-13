@@ -1,6 +1,6 @@
 # rns-gateway renders
 
-One page, [hardware.html](hardware.html), that shows each of the three boxes on each of its mounts in 3D, assembled or exploded, and lets you turn it, cut it open and pick out any part. It is built by [build.py](build.py) from the .scad files in the folders next to this one, and it opens straight from disk: no server, no network, nothing to install.
+One page, [hardware.html](hardware.html), that shows each of the three boxes on each of its mounts in 3D, assembled or exploded, and lets you turn it, cut it open and pick out any part. It is built by [build.py](build.py) from the .scad files in the folders next to this one, and it opens straight from disk: no server, no network, nothing to install. It is also published online, to view without downloading anything: [the 3D page](https://claude.ai/artifact/BJa275ZQe5f1WWy9faT3T2). That copy is republished by hand after a rebuild, so it can lag the one here.
 
 ## What it shows
 

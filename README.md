@@ -4,6 +4,8 @@ A small, cheap ESP32-S3 + LoRa box that's two things at once. It's a **free publ
 
 Status: **hardware designed; firmware started, emulator-tested only.** The box's housekeeping firmware (power switch and safe shutdown, lights, button, battery, a status page) runs in Espressif's QEMU against simulated chips. See [firmware/README.md](firmware/README.md). The Reticulum stack (microReticulum, patched) is built into the firmware and its cryptography checked against Python RNS 1.6.2 on the emulated chip. The transport node runs and serves the booth: in the emulator, a visitor on the page from the box's flash messages a Python LXMF user and gets the verified reply. LoRa (RNode's air format), the booth's WiFi access point and captive-portal DNS, and the microSD card are written too, and LoRa and the card are tested in the emulator against models of the chips. Nothing here has run on real hardware, and nothing is bought yet. Where boxes go is in [SITING.md](SITING.md): hosts' private property, not public right-of-way. Everything under *Decisions* is a proposal until confirmed.
 
+**See the hardware in 3D:** [all three enclosures on every mount, assembled and exploded](https://claude.ai/artifact/BJa275ZQe5f1WWy9faT3T2), an interactive page you can turn, take apart and cut open. It's built from this repo's OpenSCAD files by [hardware/renders](hardware/renders/README.md).
+
 ## What it does
 
 ```

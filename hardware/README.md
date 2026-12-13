@@ -145,7 +145,7 @@ Built, the hard case: [hardcase/](hardcase/README.md). The same boards inside a 
 
 Built, the indoor box: [indoor/](indoor/README.md). For a host's windowsill or shelf, powered from their USB charger. The quick case's insides (the shared `base_inside()` and lid modules) in a 2.5 mm shell, 115 × 93.6 × 42.3 mm, with no gasket, hinge, latches, gland or bumpers: the lid takes four M3 screws, a USB-C lead comes in through the bottom wall and is tied to an anchor, and a printed sill stand holds it upright on the shared mount socket. 27 interference checks pass, and each new one was shown to catch a deliberate mistake. Nothing printed; the USB plug's size and the Heltec's socket height are still to measure, and the Heltec's USB charger has no temperature check, so the box stays out of direct sun.
 
-To see them: [renders/](renders/README.md) builds one page, `renders/hardware.html`, that shows each of the three boxes on the pole clamp, the wall plate, the sill stand or on its own, in 3D, with an exploded view, the lid swung open, a section cut and either cell build. Every part in it is OpenSCAD's render of the real module, placed as the .scad files place it.
+To see them: [renders/](renders/README.md) builds one page, `renders/hardware.html`, that shows each of the three boxes on the pole clamp, the wall plate, the sill stand or on its own, in 3D, with an exploded view, the lid swung open, a section cut and either cell build. Every part in it is OpenSCAD's render of the real module, placed as the .scad files place it. It's also online, to view without downloading anything: [the 3D page](https://claude.ai/artifact/BJa275ZQe5f1WWy9faT3T2).
 
 ## Indicator board (ours, tiny)
 
