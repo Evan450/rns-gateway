@@ -1,0 +1,2 @@
+# bash in WSL rejects CRLF scripts, and mesh.sh runs there
+*.sh text eol=lf

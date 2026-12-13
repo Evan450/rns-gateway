@@ -1,0 +1,111 @@
+From: rns-gateway
+Subject: Set up the path table and known destinations on every node
+
+Transport::start initialised both stores only in transport mode. An
+uninitialised microStore FileStore refuses every put(), so an endpoint
+(transport off) could never remember an identity or a path from an
+announce, and could not talk to anyone. Python RNS keeps both on every
+node. Found by the live interop tests against Python RNS 1.6.2: all four
+failed with 'remember: failed to store identity', and pass with this.
+---
+diff --git a/src/microReticulum/Transport.cpp b/src/microReticulum/Transport.cpp
+index 9092fbe..83a6dbb 100644
+--- a/src/microReticulum/Transport.cpp
++++ b/src/microReticulum/Transport.cpp
+@@ -409,55 +409,59 @@ DestinationEntry empty_destination_entry;
+ 	//p thread = threading.Thread(target=Transport.jobloop, daemon=True)
+ 	//p thread.start()
+ 
+-	// Load transport-related data
+-	if (Reticulum::transport_enabled()) {
+-		INFO("Transport mode is enabled");
++	// Path table and known destinations are kept by every node, as in
++	// Python RNS: an uninitialised store refuses every put(), so an
++	// endpoint could never learn a path or an identity. (rns-gateway patch)
+ 
+-		// Read in path table
+-		//read_path_table();
++	// Read in path table
++	//read_path_table();
+ #if defined(RNS_USE_FS) && RNS_PERSIST_PATHS
+-		// CBA microStore
+-		if (Utilities::OS::get_filesystem()) {
+-			INFOF("FileSystem available: %lu bytes", Utilities::OS::get_filesystem().storageAvailable());
+-			// CBA Must pass time offset into microStore for accurate timestamps on devices without a real-time clock
++	// CBA microStore
++	if (Utilities::OS::get_filesystem()) {
++		INFOF("FileSystem available: %lu bytes", Utilities::OS::get_filesystem().storageAvailable());
++		// CBA Must pass time offset into microStore for accurate timestamps on devices without a real-time clock
+ #if defined(ARDUINO)
+-			microStore::set_time_offset(Utilities::OS::getTimeOffset() / 1000);
++		microStore::set_time_offset(Utilities::OS::getTimeOffset() / 1000);
+ #endif
+-			TRACE("Initializing path table store...");
+-			_path_store.init(Utilities::OS::get_filesystem(), "./path_store/", false, _path_store_segment_size, _path_store_segment_count);
+-			// If the filesystem is full then clear the path store since it's of no use full anyway
+-			if (Utilities::OS::get_filesystem().storageAvailable() > 0 && Utilities::OS::get_filesystem().storageAvailable() < 1024) {
+-				WARNING("FileSystem is full, clearing existing path store");
+-				_path_store.clear();
+-			}
++		TRACE("Initializing path table store...");
++		_path_store.init(Utilities::OS::get_filesystem(), "./path_store/", false, _path_store_segment_size, _path_store_segment_count);
++		// If the filesystem is full then clear the path store since it's of no use full anyway
++		if (Utilities::OS::get_filesystem().storageAvailable() > 0 && Utilities::OS::get_filesystem().storageAvailable() < 1024) {
++			WARNING("FileSystem is full, clearing existing path store");
++			_path_store.clear();
+ 		}
++	}
+ #endif // RNS_USE_FS && RNS_PERSIST_PATHS
+-		// Apply the record cap to the path store, as is already done for the
+-		// packet hashlist above and the known destinations below. Without this
+-		// the RNS_PATH_TABLE_MAX default never reaches microStore, whose
+-		// policy_max_recs defaults to 0 meaning disabled, so the path store
+-		// runs uncapped unless the application calls
+-		// Transport::path_table_maxsize() itself. The same value also gates
+-		// compact_if_threshold(), so leaving it unset costs both the record cap
+-		// and the compaction that reclaims expired records nothing reads back.
+-		_path_store.set_max_recs(_path_table_maxsize);
++	// Apply the record cap to the path store, as is already done for the
++	// packet hashlist above and the known destinations below. Without this
++	// the RNS_PATH_TABLE_MAX default never reaches microStore, whose
++	// policy_max_recs defaults to 0 meaning disabled, so the path store
++	// runs uncapped unless the application calls
++	// Transport::path_table_maxsize() itself. The same value also gates
++	// compact_if_threshold(), so leaving it unset costs both the record cap
++	// and the compaction that reclaims expired records nothing reads back.
++	_path_store.set_max_recs(_path_table_maxsize);
+ 
+ #if defined(RNS_USE_FS) && RNS_PERSIST_KNOWN_DESTINATIONS
+-		if (Utilities::OS::get_filesystem()) {
+-			// CBA Must pass time offset into microStore for accurate timestamps on devices without a real-time clock
++	if (Utilities::OS::get_filesystem()) {
++		// CBA Must pass time offset into microStore for accurate timestamps on devices without a real-time clock
+ #if defined(ARDUINO)
+-			microStore::set_time_offset(Utilities::OS::getTimeOffset() / 1000);
++		microStore::set_time_offset(Utilities::OS::getTimeOffset() / 1000);
+ #endif
+-			TRACE("Initializing known destinations store...");
+-			Identity::_known_store.init(Utilities::OS::get_filesystem(), "./known_store/", false,
+-				Identity::_known_store_segment_size, Identity::_known_store_segment_count);
+-			if (Utilities::OS::get_filesystem().storageAvailable() > 0 && Utilities::OS::get_filesystem().storageAvailable() < 1024) {
+-				WARNING("FileSystem is full, clearing existing known destinations store");
+-				Identity::_known_store.clear();
+-			}
++		TRACE("Initializing known destinations store...");
++		Identity::_known_store.init(Utilities::OS::get_filesystem(), "./known_store/", false,
++			Identity::_known_store_segment_size, Identity::_known_store_segment_count);
++		if (Utilities::OS::get_filesystem().storageAvailable() > 0 && Utilities::OS::get_filesystem().storageAvailable() < 1024) {
++			WARNING("FileSystem is full, clearing existing known destinations store");
++			Identity::_known_store.clear();
+ 		}
++	}
+ #endif // RNS_USE_FS && RNS_PERSIST_KNOWN_DESTINATIONS
+-		Identity::_known_store.set_max_recs(Identity::_known_destinations_maxsize);
++	Identity::_known_store.set_max_recs(Identity::_known_destinations_maxsize);
++
++	// Load transport-related data
++	if (Reticulum::transport_enabled()) {
++		INFO("Transport mode is enabled");
+ 
+ #if defined(RNS_USE_FS) && RNS_PERSIST_HASHLIST
+ 		if (Utilities::OS::get_filesystem()) {

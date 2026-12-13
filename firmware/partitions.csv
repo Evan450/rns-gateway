@@ -1,0 +1,12 @@
+# partitions.csv - the box's flash layout (16 MB, sdkconfig.defaults).
+# Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later.
+#
+# nvs and phy_init sit where ESP-IDF's single-app tables put them, so the
+# identity in NVS (namespace "rns") survives moving to this table. The app
+# slot is 4 MB instead of 1.5 MB: the hardware build had reached 94% of the
+# old one. The other ~12 MB stay unallocated until something needs them
+# (keeping the stack's tables across reboots; updates over the air).
+# Name,   Type, SubType, Offset,  Size
+nvs,      data, nvs,     0x9000,  0x6000
+phy_init, data, phy,     0xf000,  0x1000
+factory,  app,  factory, 0x10000, 0x400000

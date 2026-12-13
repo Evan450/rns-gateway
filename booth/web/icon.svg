@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#0b1022"/>
+  <!-- waves stop short of the mast: a 60-degree slice is cut out below the lamp -->
+  <g fill="none" stroke="#ffb547" stroke-width="3" stroke-linecap="round">
+    <path d="M22 49.32 A20 20 0 1 1 42 49.32" opacity=".55"/>
+    <path d="M26.5 41.53 A11 11 0 1 1 37.5 41.53"/>
+  </g>
+  <path d="M32 32 L26 56 M32 32 L38 56" stroke="#9aa3c7" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="32" cy="32" r="5" fill="#ffb547"/>
+</svg>

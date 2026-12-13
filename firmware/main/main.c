@@ -1,0 +1,333 @@
+// main.c - rns-gateway firmware: power, lights, battery, the status page and the Reticulum node.
+// Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later.
+//
+// This file keeps the box itself honest: it holds the power on, shuts down
+// cleanly when the interior switch is turned off, drives the four lights and
+// the booth button, and reads the battery. It also starts the Reticulum
+// transport node (components/microreticulum/gw_node.cpp), which serves the
+// booth's visitors. The LoRa interface is still to come.
+//
+// Log lines tagged "gw" are a stable interface: sim/test_emulator.py reads
+// them to check what the firmware did.
+#include <stdio.h>
+#include <string.h>
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "gw_app.h"
+#include "gw_battery.h"
+#include "gw_board.h"
+#include "gw_ina228.h"
+#include "gw_lights.h"
+#include "gw_power.h"
+#include "gw_node.h"
+#include "gw_rns.h"
+
+static const char *TAG = "gw";
+
+static gw_power_t s_power;
+static gw_lights_t s_lights;
+static gw_button_t s_button;
+static gw_ina228_t s_ina;
+static SemaphoreHandle_t s_lock;   // guards s_status and the lights
+static SemaphoreHandle_t s_io_lock;   // guards the carrier's expander (power, charger, card)
+static gw_status_t s_status;
+static nvs_handle_t s_nvs;
+
+uint32_t gw_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
+static void unlock(void) { xSemaphoreGive(s_lock); }
+static void io_lock(void *m) { xSemaphoreTake((SemaphoreHandle_t)m, portMAX_DELAY); }
+static void io_unlock(void *m) { xSemaphoreGive((SemaphoreHandle_t)m); }
+
+gw_power_t *gw_carrier_io(void) { return &s_power; }
+
+void gw_status_get(gw_status_t *out)
+{
+    lock();
+    *out = s_status;
+    out->power_state = s_power.state;
+    out->uptime_ms = gw_now_ms();
+    unlock();
+}
+
+void gw_activity(void)
+{
+    lock();
+    gw_lights_flash(&s_lights, GW_LIGHT_ACTIVITY, gw_now_ms(), 150);
+    s_status.requests++;
+    unlock();
+}
+
+// --- boot record --------------------------------------------------------------
+// "clean" is 0 while running and 1 once a shutdown finished, so the next boot
+// can say whether the box was last switched off properly or just lost power.
+
+static void boot_record(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (!err) err = nvs_open("gw", NVS_READWRITE, &s_nvs);
+    if (err) {
+        ESP_LOGE(TAG, "NVS unavailable: %s", esp_err_to_name(err));
+        return;
+    }
+    uint8_t clean = 2;
+    uint32_t boots = 0;
+    nvs_get_u8(s_nvs, "clean", &clean);
+    nvs_get_u32(s_nvs, "boots", &boots);
+    boots++;
+    nvs_set_u8(s_nvs, "clean", 0);
+    nvs_set_u32(s_nvs, "boots", boots);
+    nvs_commit(s_nvs);
+    s_status.boots = boots;
+    s_status.last_poweroff = clean == 1 ? "clean" : clean == 0 ? "unclean" : "first-boot";
+
+    static const char *const reasons[] = {
+        [ESP_RST_UNKNOWN] = "unknown", [ESP_RST_POWERON] = "power-on", [ESP_RST_EXT] = "external",
+        [ESP_RST_SW] = "software", [ESP_RST_PANIC] = "panic", [ESP_RST_INT_WDT] = "int-wdt",
+        [ESP_RST_TASK_WDT] = "task-wdt", [ESP_RST_WDT] = "wdt", [ESP_RST_DEEPSLEEP] = "deep-sleep",
+        [ESP_RST_BROWNOUT] = "brownout", [ESP_RST_SDIO] = "sdio",
+    };
+    esp_reset_reason_t r = esp_reset_reason();
+    const char *why = (r < sizeof reasons / sizeof reasons[0] && reasons[r]) ? reasons[r] : "other";
+    ESP_LOGI(TAG, "BOOT n=%lu last_poweroff=%s reset=%s board=%s", (unsigned long)boots,
+             s_status.last_poweroff, why, gw_board_name());
+}
+
+static void mark_clean(void)
+{
+    if (!s_nvs) return;
+    nvs_set_u8(s_nvs, "clean", 1);
+    nvs_commit(s_nvs);
+}
+
+// --- shutdown -----------------------------------------------------------------
+
+#if CONFIG_GW_TEST_HOOKS
+static uint8_t test_flags(void)
+{
+    uint8_t reg = 0, v = 0;
+    return gw_i2c_xfer(gw_board_i2c(), 0x7F, &reg, 1, &v, 1) ? 0 : v;
+}
+// Register 1: settings a test picks before the firmware gets going. Not one-shot.
+static uint8_t test_options(void)
+{
+    uint8_t reg = 1, v = 0;
+    return gw_i2c_xfer(gw_board_i2c(), 0x7F, &reg, 1, &v, 1) ? 0 : v;
+}
+#endif
+
+// Called from the power task on every poll once the switch is off. Each call
+// does one step and returns; true means it is safe to cut the power.
+static bool prepare_shutdown(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    static int step;
+    switch (step) {
+    case 0:
+        ESP_LOGI(TAG, "SHUTDOWN begin");
+        gw_net_stop();   // no new requests, nothing half-sent
+        gw_sd_stop();    // the card is unmounted and unpowered before the box is
+        step = 1;
+        return false;
+    case 1:
+#if CONFIG_GW_TEST_HOOKS
+        uint8_t flags = test_flags();
+        if (flags & 0x01) {
+            ESP_LOGW(TAG, "TEST hanging in shutdown at %lu ms", (unsigned long)ms);
+            for (;;) vTaskDelay(pdMS_TO_TICKS(1000));   // the task watchdog's problem now
+        }
+        if (flags & 0x02) {
+            ESP_LOGW(TAG, "TEST crashing in shutdown at %lu ms", (unsigned long)ms);
+            abort();   // panic, then reboot: what a watchdog timeout leads to
+        }
+#endif
+        mark_clean();
+        ESP_LOGI(TAG, "SHUTDOWN safe after %lu ms", (unsigned long)ms);
+        step = 2;
+        return true;
+    default:
+        return true;
+    }
+}
+
+// --- tasks --------------------------------------------------------------------
+
+static void power_task(void *arg)
+{
+    (void)arg;
+    esp_task_wdt_add(NULL);
+    for (;;) {
+        esp_task_wdt_reset();
+        gw_power_event_t ev = gw_power_poll(&s_power, gw_now_ms());
+        switch (ev) {
+        case GW_PWR_EV_HOLDING:
+            ESP_LOGI(TAG, "POWER holding");
+            break;
+        case GW_PWR_EV_SHUTDOWN_STARTED:
+            ESP_LOGI(TAG, "POWER switch off");
+            break;
+        case GW_PWR_EV_RELEASED:
+            ESP_LOGI(TAG, "POWER released");
+            break;
+        case GW_PWR_EV_RESTART:
+            ESP_LOGI(TAG, "POWER switch on again: restarting");
+            vTaskDelay(pdMS_TO_TICKS(50));
+            esp_restart();
+            break;
+        case GW_PWR_EV_HOLD_RESTORED:
+            ESP_LOGW(TAG, "POWER hold was lost (controller reset): restored, %lu so far",
+                     (unsigned long)s_power.hold_restores);
+            lock();
+            s_status.faults |= GW_FAULT_HOLD_LOST;
+            unlock();
+            break;
+        default:
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
+static void ui_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t now = gw_now_ms();
+        bool raw;
+        lock();
+        gw_light_mode_t pw = s_power.state == GW_PWR_RUNNING ? GW_LIGHT_ON
+                           : s_power.state == GW_PWR_SHUTTING_DOWN ? GW_LIGHT_FAST
+                           : s_power.state == GW_PWR_NO_CONTROLLER ? GW_LIGHT_SLOW : GW_LIGHT_OFF;
+        gw_lights_set(&s_lights, GW_LIGHT_POWER, pw);
+        bool fault = s_status.faults || s_power.state == GW_PWR_NO_CONTROLLER;
+        gw_lights_set(&s_lights, GW_LIGHT_FAULT, fault ? GW_LIGHT_ON : GW_LIGHT_OFF);
+        gw_lights_update(&s_lights, now);
+        if (gw_lights_read_button(&s_lights, &raw) == GW_OK && gw_button_feed(&s_button, raw)) {
+            s_status.button_presses = s_button.presses;
+            gw_lights_flash(&s_lights, GW_LIGHT_ACTIVITY, now, 150);
+            ESP_LOGI(TAG, "BUTTON press n=%lu", (unsigned long)s_button.presses);
+        }
+        unlock();
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+}
+
+static void telemetry_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (!s_ina.ready) {
+            int err = gw_ina228_start(&s_ina, gw_board_i2c(), GW_INA228_SHUNT_OHM, GW_INA228_MAX_AMP);
+            if (err) ESP_LOGW(TAG, "INA228 not found (%d)", err);
+        }
+        gw_ina228_reading_t r = {0};
+        bool have = s_ina.ready && gw_ina228_read(&s_ina, &r) == GW_OK;
+        uint8_t pins = 0xFF;   // unreadable: both status lines "high", which decodes as idle
+        gw_power_read_inputs(&s_power, &pins);
+        gw_charge_t chg = gw_charge_decode(pins & GW_IO_STAT1, pins & GW_IO_STAT2);
+
+        lock();
+        s_status.have_ina = have;
+        if (have) s_status.ina = r;
+        s_status.charge = chg;
+        if (chg == GW_CHG_INVALID) s_status.faults |= GW_FAULT_CHARGER;
+        else s_status.faults &= ~GW_FAULT_CHARGER;
+        gw_lights_set(&s_lights, GW_LIGHT_BATTERY, gw_battery_light(chg, have, r.vbus_v));
+        unlock();
+
+        if (have)
+            ESP_LOGI(TAG, "TEL vbus=%.3f i=%.5f p=%.4f q=%.3f e=%.3f t=%.2f chg=%s", r.vbus_v,
+                     r.current_a, r.power_w, r.charge_c, r.energy_j, r.die_c, gw_charge_name(chg));
+        else
+            ESP_LOGI(TAG, "TEL no-ina chg=%s", gw_charge_name(chg));
+        vTaskDelay(pdMS_TO_TICKS(CONFIG_GW_TELEMETRY_MS));
+    }
+}
+
+// Reticulum runs in its own task: the C++ stack and its crypto want far
+// more stack than app_main has. It first proves the stack computes what
+// Python RNS computes, then runs the transport node for good.
+static void rns_task(void *arg)
+{
+    gw_rns_selftest();
+    gw_node_config_t cfg = {
+        .booth_send = gw_net_booth_send,
+        .activity = gw_activity,
+        .uplink_host = CONFIG_GW_UPLINK_HOST,
+        .uplink_port = CONFIG_GW_UPLINK_PORT,
+        .radio = gw_board_radio(),
+        .lora = {
+            .freq_hz = CONFIG_GW_LORA_FREQ_HZ,
+            .bw_hz = CONFIG_GW_LORA_BW_HZ,
+            .sf = CONFIG_GW_LORA_SF,
+            .cr = CONFIG_GW_LORA_CR,
+            .tx_dbm = CONFIG_GW_LORA_TX_DBM,
+            .tcxo = CONFIG_GW_LORA_TCXO,
+            .dio2_rf_switch = true,   // the Heltec V4's antenna switch, as RNode sets it
+        },
+        .lora_seed = esp_random(),
+        .mesht = {
+            .freq_hz = CONFIG_GW_MESHT_FREQ_HZ,
+            .bw_hz = CONFIG_GW_MESHT_BW_HZ,
+            .sf = CONFIG_GW_MESHT_SF,
+            .cr = CONFIG_GW_MESHT_CR,
+            .window_ms = CONFIG_GW_MESHT_LISTEN_S * 1000u,
+            .every_ms = CONFIG_GW_MESHT_EVERY_S * 1000u,
+        },
+    };
+#if CONFIG_GW_TEST_HOOKS
+    if (test_options() & 0x01) {   // so a test sees a visit within seconds, not minutes
+        cfg.mesht.window_ms = 3000;
+        cfg.mesht.every_ms = 10000;
+        ESP_LOGW(TAG, "TEST meshtastic visits 3 s every 10 s");
+    }
+#endif
+    gw_node_run(&cfg);   // never returns, unless the stack fails to start
+    vTaskDelete(NULL);
+}
+
+void app_main(void)
+{
+    s_lock = xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(gw_board_init());
+    // The carrier's chips live on the GNSS rail: on first, and never off again.
+    // Charging needs nothing: charge-off is an input until told otherwise, and
+    // R5 holds the charger on.
+    gw_board_rail(true);
+    vTaskDelay(pdMS_TO_TICKS(5));
+
+    // Take the hold before anything writes flash.
+    s_io_lock = xSemaphoreCreateMutex();
+    gw_power_init(&s_power, gw_board_i2c(), prepare_shutdown, NULL, CONFIG_GW_SHUTDOWN_TIMEOUT_MS);
+    gw_power_set_lock(&s_power, io_lock, io_unlock, s_io_lock);
+    gw_power_event_t ev = gw_power_start(&s_power, gw_now_ms());
+    boot_record();
+    ESP_LOGI(TAG, "POWER start %s (%s)", gw_power_state_name(s_power.state),
+             ev == GW_PWR_EV_SHUTDOWN_STARTED ? "switch already off" : "ok");
+
+    gw_lights_init(&s_lights, gw_board_i2c());
+    if (gw_lights_start(&s_lights)) ESP_LOGW(TAG, "lights board not found");
+
+    xTaskCreate(power_task, "power", 4096, NULL, 6, NULL);
+    xTaskCreate(ui_task, "ui", 3072, NULL, 5, NULL);
+    xTaskCreate(telemetry_task, "telemetry", 4096, NULL, 4, NULL);
+    xTaskCreate(rns_task, "rns", 16384, NULL, 3, NULL);
+
+    if (s_power.state != GW_PWR_SHUTTING_DOWN) {
+        gw_net_start();
+        gw_sd_start();
+    }
+}

@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- The booth: a Reticulum messenger in the browser. Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0b1022" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f4efe6" media="(prefers-color-scheme: light)">
+  <title>Mesh Booth</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body data-view="welcome">
+  <div class="sky" aria-hidden="true"><span></span><span></span><span></span></div>
+
+  <!-- Shown only if the browser can't run modules at all -->
+  <script nomodule>document.body.dataset.view = "unsupported";</script>
+
+  <section id="unsupported" class="view card narrow">
+    <h1>This browser is too old for the booth</h1>
+    <p>The booth runs a whole Reticulum client inside the page, and this browser can't. Any browser from the last few years will do: try opening this page in Chrome, Firefox or Safari rather than the sign-in window.</p>
+  </section>
+
+  <!-- ---- welcome --------------------------------------------------------- -->
+  <section id="welcome" class="view">
+    <div class="hero">
+      <svg class="beacon" viewBox="0 0 120 120" aria-hidden="true">
+        <!-- waves stop short of the mast: a 60-degree slice is cut out below the lamp -->
+        <path class="ring r3" d="M38 84.105 A44 44 0 1 1 82 84.105"/>
+        <path class="ring r2" d="M45 71.981 A30 30 0 1 1 75 71.981"/>
+        <path class="ring r1" d="M52 59.856 A16 16 0 1 1 68 59.856"/>
+        <path class="mast" d="M60 46 L46 112 M60 46 L74 112 M51 88 L69 88 M54 72 L66 72"/>
+        <circle class="lamp" cx="60" cy="46" r="6"/>
+      </svg>
+      <h1 id="booth-name">Mesh Booth</h1>
+      <p class="tagline" id="booth-tagline">Message people on the LoRa mesh around you. No app, no account, no internet.</p>
+    </div>
+
+    <form id="join" class="card">
+      <label class="field">
+        <span>What should people see you as?</span>
+        <input id="name" name="name" maxlength="32" autocomplete="nickname" placeholder="Anonymous" enterkeyhint="go">
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="keep">
+        <span class="track"><span class="knob"></span></span>
+        <span class="label">
+          <strong>Remember me</strong>
+          <small>Come back later and read the replies. Off: everything is forgotten when you close the page.</small>
+        </span>
+      </label>
+      <button class="primary" type="submit" id="enter">Step inside</button>
+      <div class="minting" id="minting">
+        <svg viewBox="0 0 36 36" class="progress" aria-hidden="true"><circle class="bg" cx="18" cy="18" r="15.5"/><circle class="fg" id="mint-ring" cx="18" cy="18" r="15.5"/></svg>
+        <p><strong id="mint-title">Minting your address</strong><br><small id="mint-detail">A little proof of work, so the mesh knows you're not a spammer.</small></p>
+      </div>
+    </form>
+
+    <aside class="public-note" aria-label="About this booth">
+      <strong>A public booth</strong>
+      <p class="booth-notice">Anyone nearby can use it, and anyone on the mesh can message you. Messages are written by the people who send them. Whoever runs this booth can't read them and isn't responsible for what people say or do with it.</p>
+    </aside>
+
+    <p class="fineprint">Your keys are made in this browser and never leave it. The booth only carries messages it can't read.</p>
+  </section>
+
+  <!-- ---- main: conversations + people heard ------------------------------- -->
+  <section id="home" class="view pane">
+    <header class="bar">
+      <div class="title">
+        <h2 id="home-title">Mesh Booth</h2>
+        <button class="status" id="status" type="button"><i></i><span>Connecting…</span></button>
+      </div>
+      <button class="icon" id="open-me" type="button" aria-label="Your address">
+        <span class="avatar small" id="me-avatar"></span>
+      </button>
+    </header>
+
+    <div class="scroll">
+      <div class="notice" id="announce-note" hidden></div>
+
+      <h3 class="section">Conversations</h3>
+      <ul class="list" id="conversations"></ul>
+      <p class="empty" id="no-conversations">Nothing yet. Say hello to someone below, or wait for someone to find you.</p>
+
+      <h3 class="section">Heard on the mesh <span class="count" id="peer-count"></span></h3>
+      <ul class="list" id="peers"></ul>
+      <div class="empty listening" id="no-peers">
+        <span class="pulse"></span>
+        Listening for announces… People appear here as their devices announce themselves, which can take a few minutes.
+      </div>
+
+      <div id="mesht" hidden>
+        <h3 class="section">Meshtastic nearby <span class="count" id="mesht-count"></span></h3>
+        <p class="mesht"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 13v8"/><circle cx="12" cy="11" r="2"/><path d="M8 7a5.6 5.6 0 0 0 0 8M16 7a5.6 5.6 0 0 1 0 8"/></svg><span id="mesht-text"></span></p>
+      </div>
+    </div>
+
+    <button class="fab" id="new-message" type="button"><svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.2A8 8 0 1 1 8.4 19z"/><path d="M12 8v6M9 11h6"/></svg><span>Message an address</span></button>
+  </section>
+
+  <!-- ---- one conversation -------------------------------------------------- -->
+  <section id="chat" class="view pane">
+    <header class="bar">
+      <button class="icon back" id="back" type="button" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <span class="avatar" id="chat-avatar"></span>
+      <div class="title">
+        <h2 id="chat-name"></h2>
+        <small id="chat-sub"></small>
+      </div>
+    </header>
+    <ol class="scroll messages" id="messages" aria-live="polite"></ol>
+    <form class="composer" id="composer">
+      <textarea id="draft" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
+      <span class="budget" id="budget" title="Bytes left in one packet"></span>
+      <button class="send" type="submit" id="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg></button>
+    </form>
+  </section>
+
+  <div class="placeholder pane" id="placeholder" aria-hidden="true">
+    <svg viewBox="0 0 120 120"><circle class="ring r2" cx="60" cy="60" r="34"/><circle class="ring r1" cx="60" cy="60" r="18"/><circle class="lamp" cx="60" cy="60" r="6"/></svg>
+    <p>Pick a conversation, or someone heard on the mesh.</p>
+  </div>
+
+  <!-- ---- sheets --------------------------------------------------------------- -->
+  <dialog id="me" class="sheet">
+    <form method="dialog">
+      <span class="avatar large" id="me-avatar-large"></span>
+      <h2 id="me-name"></h2>
+      <p class="muted">Your LXMF address. Anyone on Reticulum can message it, from Sideband, MeshChat or another booth.</p>
+      <button class="address" id="me-address" type="button" title="Copy"></button>
+      <label class="field">
+        <span>Display name</span>
+        <input id="rename" maxlength="32" placeholder="Anonymous">
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="keep2">
+        <span class="track"><span class="knob"></span></span>
+        <span class="label"><strong>Remember me</strong><small>Off: this identity and its messages vanish when the page closes.</small></span>
+      </label>
+      <div class="row">
+        <button class="ghost danger" id="forget" type="button">Start over as someone new</button>
+        <button class="primary" value="close">Done</button>
+      </div>
+      <p class="fineprint booth-notice">Anyone nearby can use it, and anyone on the mesh can message you. Messages are written by the people who send them. Whoever runs this booth can't read them and isn't responsible for what people say or do with it.</p>
+      <p class="fineprint" id="crypto-note"></p>
+    </form>
+  </dialog>
+
+  <dialog id="compose-to" class="sheet">
+    <form method="dialog" id="to-form">
+      <h2>Message an address</h2>
+      <p class="muted">Paste the 32-character LXMF address of anyone on Reticulum.</p>
+      <label class="field">
+        <span>Address</span>
+        <input id="to" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" placeholder="e.g. 9a3f…" maxlength="40">
+      </label>
+      <p class="error" id="to-error"></p>
+      <div class="row">
+        <button class="ghost" type="button" id="to-cancel">Cancel</button>
+        <button class="primary" id="to-go" value="go">Open</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status"></div>
+</body>
+</html>

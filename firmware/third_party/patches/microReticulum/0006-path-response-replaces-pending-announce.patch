@@ -1,0 +1,32 @@
+From: rns-gateway
+Subject: Answer path requests even while the announce is waiting to be rebroadcast
+
+Transport::path_request stored its path response with
+_announce_table.insert(), which does nothing when the destination already
+has an entry: its own announce, still pending rebroadcast. The response
+was dropped, and the requester heard nothing. Python RNS 1.6.2 assigns
+(Transport.py: announce_table[packet.destination_hash] = [...]) after
+moving the pending entry to held_announces, which this code also does.
+Found on the ESP32 booth: a visitor who connected within ~20 s of a
+peer's announce got no replay of it.
+---
+--- a/src/microReticulum/Transport.cpp
++++ b/src/microReticulum/Transport.cpp
+@@ -4776,8 +4776,15 @@
+ 					block_rebroadcasts,
+ 					attached_interface
+ 				);
+-				// CBA ACCUMULATES
+-				_announce_table.insert({announce_packet.destination_hash(), announce_entry});
++				// Python assigns here (announce_table[hash] = [...]), replacing an
++				// announce still waiting to be rebroadcast; that one was moved to
++				// _held_announces above and is reinserted once this response is
++				// sent. std::map::insert keeps the existing entry instead, so the
++				// path response was silently dropped whenever the destination's
++				// own announce was still pending.
++				// (AnnounceEntry can't be assigned, so erase, then insert)
++				_announce_table.erase(announce_packet.destination_hash());
++				_announce_table.insert({announce_packet.destination_hash(), announce_entry});
+ 				// CBA IMMEDIATE CULL
+ 				cull_announce_table();
+ 

@@ -1,0 +1,67 @@
+From: rns-gateway
+Subject: Clamp X25519 private keys as RFC 7748 (and Python RNS) do
+
+Curve25519::eval does not clamp its scalar; only dh1, which makes new
+keys, does. X25519PrivateKey called eval on loaded private bytes as they
+were. Keys made by dh1, and keys Python RNS generates (OpenSSL clamps at
+generation: 2000 of 2000 checked), are already clamped and unaffected.
+Any other key, such as one derived from a hash or a test vector, derived a
+different public key than Python computes, and so a different identity.
+Found by checking the RFC 7748 section 6.1 vector, which eval missed and
+this matches. Upstream PR 92 clamps at load the same way.
+The stamped-key miner (PR 117) must clamp too: Link::set_stamped_keys
+reloads the mined key through the clamping path and aborts on a mismatch.
+Without this hunk, 3 of 3 live link tests failed with "Stamped link
+request key generation mismatch".
+---
+diff --git a/src/microReticulum/Cryptography/Stamps.cpp b/src/microReticulum/Cryptography/Stamps.cpp
+index 2c2772a..d34160d 100644
+--- a/src/microReticulum/Cryptography/Stamps.cpp
++++ b/src/microReticulum/Cryptography/Stamps.cpp
+@@ -323,7 +323,14 @@ namespace {
+ 	rounds = 0;
+ 	while (true) {
+ 		prv = random(32);
+-		Curve25519::eval(pub.writable(32), prv.data(), 0);
++		// Clamp as RFC 7748 (and the X25519 key built from prv later) does,
++		// so the public key mined here is the one the link will use.
++		// (rns-gateway patch)
++		uint8_t k[32];
++		memcpy(k, prv.data(), 32);
++		k[0] &= 0xF8; k[31] = (k[31] & 0x7F) | 0x40;
++		prv = Bytes(k, 32);
++		Curve25519::eval(pub.writable(32), k, 0);
+ 		if (always_valid || !be_less(target.data() + 1, sha256(material + pub).data(), 32)) {
+ 			value = stamp_value(material, pub);
+ 			return true;
+diff --git a/src/microReticulum/Cryptography/X25519.h b/src/microReticulum/Cryptography/X25519.h
+index aef0e14..b10f952 100644
+--- a/src/microReticulum/Cryptography/X25519.h
++++ b/src/microReticulum/Cryptography/X25519.h
+@@ -96,7 +96,13 @@ namespace RNS { namespace Cryptography {
+ 				// second param "f" is secret
+ 				//eval(uint8_t result[32], const uint8_t s[32], const uint8_t x[32])
+ 				// derive public key from private key
+-				Curve25519::eval(_publicKey.writable(32), _privateKey.data(), 0);
++				// RFC 7748 clamps the scalar; Curve25519::eval does not (only dh1
++				// does), so a key Python RNS saved derived a different public key
++				// here. Clamping a dh1 key again changes nothing. (rns-gateway patch)
++				uint8_t k[32];
++				memcpy(k, _privateKey.data(), 32);
++				k[0] &= 0xF8; k[31] = (k[31] & 0x7F) | 0x40;
++				Curve25519::eval(_publicKey.writable(32), k, 0);
+ 			}
+ 			else {
+ 				// create random private key and derive public key
+@@ -195,7 +201,10 @@ namespace RNS { namespace Cryptography {
+ 			DEBUGF("X25519PublicKey::exchange: peer public key:  %s", peer_public_key.toHex().c_str());
+ 			DEBUGF("X25519PublicKey::exchange: pre private key:  %s", _privateKey.toHex().c_str());
+ 			Bytes sharedKey;
+-			if (!Curve25519::eval(sharedKey.writable(32), _privateKey.data(), peer_public_key.data())) {
++			uint8_t k[32];   // clamped, as RFC 7748 and Python RNS do (rns-gateway patch)
++			memcpy(k, _privateKey.data(), 32);
++			k[0] &= 0xF8; k[31] = (k[31] & 0x7F) | 0x40;
++			if (!Curve25519::eval(sharedKey.writable(32), k, peer_public_key.data())) {
+ 				throw std::runtime_error("Peer key is invalid");
+ 			}
+ 			DEBUGF("X25519PublicKey::exchange: shared key:       %s", sharedKey.toHex().c_str());

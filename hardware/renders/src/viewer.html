@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rns-gateway: boxes and mounts</title>
+<!-- Built by hardware/renders/build.py from the .scad sources; edit src/, not this file. -->
+<style>/*{{STYLE}}*/</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl"></canvas>
+  <svg id="callouts" aria-hidden="true"></svg>
+  <div id="tip" hidden></div>
+  <nav id="views" aria-label="Camera">
+    <button data-view="front" title="Front (1)">Front</button>
+    <button data-view="side" title="Side, antenna side (2)">Side</button>
+    <button data-view="back" title="Back (3)">Back</button>
+    <button data-view="top" title="Top (4)">Top</button>
+    <button data-view="iso" title="Three-quarter (5)">3/4</button>
+    <span class="sep"></span>
+    <button data-view="fit" title="Fit to view (F)">Fit</button>
+  </nav>
+  <div id="loading">Unpacking meshes…</div>
+</div>
+
+<header id="title">
+  <h1>rns-gateway <span>boxes and mounts</span></h1>
+</header>
+
+<aside id="left" class="panel">
+  <section id="origin">
+    <p>The enclosures and mounts of <b>rns-gateway</b>, an open-source LoRa ↔ WiFi Reticulum gateway that is also a free public message booth. <a href="https://github.com/Evan450/rns-gateway" target="_blank" rel="noopener">Source on GitHub</a></p>
+  </section>
+  <section>
+    <h2>Configuration</h2>
+    <div id="matrix" role="group" aria-label="Box and mount"></div>
+    <div id="about">
+      <p id="blurb"></p>
+      <p id="mountblurb"></p>
+      <p id="checks"></p>
+    </div>
+  </section>
+  <section>
+    <h2>View</h2>
+    <div class="row">
+      <label for="explode">Exploded</label>
+      <input id="explode" type="range" min="0" max="1000" value="0">
+      <button id="explodeBtn" class="small" title="E">Explode</button>
+    </div>
+    <div class="row" id="lidRow">
+      <label for="lid">Lid open</label>
+      <input id="lid" type="range" min="0" max="110" value="0">
+      <output id="lidOut">shut</output>
+    </div>
+    <div class="row">
+      <label for="section">Section</label>
+      <input id="section" type="range" min="0" max="1000" value="0">
+      <output id="sectionOut">off</output>
+    </div>
+    <div class="seg" id="cellSeg" role="radiogroup" aria-label="Cell build">
+      <button data-v="holder" title="BT1, the Keystone 1042 holder, on the carrier">Cell in holder</button>
+      <button data-v="longlife" title="Tabbed cell soldered to BT1's pads, held in a printed cradle">Long-life cradle</button>
+    </div>
+    <div class="toggles">
+      <label><input type="checkbox" id="tLock"> Lock screw</label>
+      <label title="X"><input type="checkbox" id="tXray"> X-ray shell</label>
+      <label><input type="checkbox" id="tEnv" checked> Surroundings</label>
+      <label><input type="checkbox" id="tEdges" checked> Edges</label>
+      <label><input type="checkbox" id="tCallouts" checked> Callouts</label>
+    </div>
+  </section>
+  <section id="foot"></section>
+</aside>
+
+<aside id="right" class="panel">
+  <h2>Parts <span id="count"></span></h2>
+  <ul id="parts"></ul>
+  <div id="info" hidden></div>
+</aside>
+
+<script id="scene" type="application/json">{{SCENE}}</script>
+<script id="meshes" type="text/plain">{{MESHES}}</script>
+<script>/*{{SCRIPT}}*/</script>
+</body>
+</html>

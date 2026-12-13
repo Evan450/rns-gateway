@@ -1,0 +1,19 @@
+From: rns-gateway
+Subject: Pump the stamp miner in the loopback test
+
+Commit 395eb2e moved announce-stamp mining from Transport::jobs() to
+Transport::stamp_tick(), but test_rns_loopback still pumped only jobs(),
+so its first announce was never emitted and the test failed after 10 s.
+---
+diff --git a/test/test_rns_loopback/test_rns_loopback.cpp b/test/test_rns_loopback/test_rns_loopback.cpp
+index 2db8a5d..641135d 100644
+--- a/test/test_rns_loopback/test_rns_loopback.cpp
++++ b/test/test_rns_loopback/test_rns_loopback.cpp
+@@ -221,6 +221,7 @@ void testReticulum() {
+ 	// Pump the Transport jobs loop until the announce is emitted.
+ 	for (int i = 0; i < 1000 && OutInterface::last_announce.size() == 0; ++i) {
+ 		RNS::Transport::jobs();
++		RNS::Transport::stamp_tick(0);   // mining moved here in 395eb2e (rns-gateway patch)
+ 		RNS::Utilities::OS::sleep(0.01);
+ 	}
+ 	// 23.9% (+0.8%)

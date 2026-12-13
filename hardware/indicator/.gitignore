@@ -1,0 +1,5 @@
+# KiCad per-user view state (open sheets, zoom, layer visibility)
+*.kicad_prl
+*.tmp
+*-backups/
+fp-info-cache

@@ -1,0 +1,26 @@
+# Heltec WiFi LoRa 32 V4.3. Flash size from the Heltec V4 spec sheet: VERIFY on the board.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# A 4 MB app slot, nvs where it always was (partitions.csv)
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# A task that stops checking in is a bug: panic and reboot rather than sit
+# there holding the power on. The power task is subscribed.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# microReticulum throws C++ exceptions (bad packets, bad keys); without
+# support compiled in, the first throw would abort.
+CONFIG_COMPILER_CXX_EXCEPTIONS=y
+
+# The booth: its page and its WebSocket share one web server. Each visitor
+# holds one socket open, so allow more than the default 10 in all.
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+CONFIG_LWIP_MAX_SOCKETS=20

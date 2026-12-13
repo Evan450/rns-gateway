@@ -1,0 +1,24 @@
+From: rns-gateway
+Subject: Use the ESP32 hardware RNG under plain ESP-IDF too
+
+The hardware-RNG branch (esp_random, NVS-saved seed) was selected only by
+the Arduino core's ESP32 macro. Under plain ESP-IDF no branch matched,
+so Crypto had no hardware entropy and said so only in a #warning.
+ESP_PLATFORM is what ESP-IDF defines; esp_random.h is what Arduino.h
+used to pull in for this branch. The device-ID branch further down still
+needs the Arduino core (ESP.getEfuseMac) and is left alone.
+---
+diff --git a/RNG.cpp b/RNG.cpp
+index ad636c1..8de9999 100644
+--- a/RNG.cpp
++++ b/RNG.cpp
+@@ -65,7 +65,8 @@
+ // For now we use the TRNG but don't save the seed in flash memory.
+ #define RNG_WORD_TRNG 1
+ #define RNG_WORD_TRNG_GET() (ESP8266_DREG(0x20E44))
+-#elif defined(ESP32)
++#elif defined(ESP32) || defined(ESP_PLATFORM)   // ESP_PLATFORM: plain ESP-IDF, no Arduino core
++#include <esp_random.h>
+ // ESP32 has a word-based TRNG and an API for Non-Volatile Storage (NVS).
+ #define RNG_WORD_TRNG 1
+ #define RNG_WORD_TRNG_GET() (esp_random())

@@ -1,0 +1,3 @@
+# build.py's wrappers, per-part STLs and cache keys: regenerated from the .scad files
+.cache/
+*.tmp

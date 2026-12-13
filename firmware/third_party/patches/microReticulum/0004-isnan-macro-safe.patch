@@ -1,0 +1,42 @@
+From: rns-gateway
+Subject: Call std::isnan in a macro-safe way, and include <cmath>
+
+ESP-IDF's newlib defines isnan as a function-like macro, which turns
+std::isnan(x) into a syntax error. (std::isnan)(x) names the same
+function but is not followed by "(", so the macro does not expand.
+Type.h also relied on glibc pulling <cmath> in for it; newlib does not.
+---
+diff --git a/src/microReticulum/Link.cpp b/src/microReticulum/Link.cpp
+index 3396ce3..b0e7a82 100644
+--- a/src/microReticulum/Link.cpp
++++ b/src/microReticulum/Link.cpp
+@@ -181,7 +181,7 @@ Link::Link(const Destination& destination /*= {Type::NONE}*/, Callbacks::establi
+ 	double stamp_cost = 0;
+ 	if (_object->_initiator) {
+ 		stamp_cost = Identity::recall_link_cost(_object->_destination.hash());
+-		if (std::isnan(stamp_cost) && Type::Transport::ALWAYS_STAMP_LRS) {
++		if ((std::isnan)(stamp_cost) && Type::Transport::ALWAYS_STAMP_LRS) {
+ 			stamp_cost = Transport::stamp_lr_cost();
+ 		}
+ 	}
+diff --git a/src/microReticulum/Type.h b/src/microReticulum/Type.h
+index 5bdaf03..b1b7d5c 100644
+--- a/src/microReticulum/Type.h
++++ b/src/microReticulum/Type.h
+@@ -19,6 +19,7 @@
+ #include <stdint.h>
+ #include <math.h>
+ #include <limits>
++#include <cmath>   // std::isnan; glibc pulls it in transitively, newlib (ESP-IDF) does not
+ 
+ // [[deprecated(msg)]] requires C++14. Fall back to GCC/Clang's attribute
+ // syntax under C++11 so the native (gnu++11) build still compiles. Defined
+@@ -100,7 +101,7 @@ namespace RNS { namespace Type {
+ 	constexpr T NaN = std::numeric_limits<T>::quiet_NaN();
+ 	template <typename T>
+ 	constexpr bool isNan(T val) {
+-		return std::isnan(val);
++		return (std::isnan)(val);   // parenthesised: newlib (ESP-IDF) defines isnan as a macro
+ 	}
+ 
+ 	// generic empty object constructor type

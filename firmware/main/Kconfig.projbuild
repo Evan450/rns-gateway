@@ -1,0 +1,197 @@
+menu "RNS gateway"
+
+    config GW_SIM
+        bool "Simulated board (QEMU)"
+        default n
+        help
+            QEMU's ESP32-S3 has no I2C controller, so the carrier and the
+            lights board are reached through a text tunnel on UART1 to
+            sim/boardsim.py, which models the chips. Ethernet (OpenETH)
+            stands in for WiFi. Never set this for a real board.
+
+    config GW_SIM_UART
+        int "UART for the board tunnel"
+        depends on GW_SIM
+        default 1
+
+    config GW_TEST_HOOKS
+        bool "Test hooks (simulator only)"
+        depends on GW_SIM
+        default n
+        help
+            Lets the simulator's test device at I2C 0x7F ask the firmware to
+            misbehave, such as hanging in the middle of a shutdown so the
+            watchdog has to deal with it.
+
+    config GW_PIN_SDA
+        int "I2C SDA (GNSS port pin 5, TX_GPS)"
+        default 39
+    config GW_PIN_SCL
+        int "I2C SCL (GNSS port pin 4, RX_GPS)"
+        default 38
+    config GW_PIN_SD_CLK
+        int "microSD CLK (GNSS port pin 1, RST_GPS)"
+        default 42
+    config GW_PIN_SD_CMD
+        int "microSD CMD (GNSS port pin 2, PPS)"
+        default 41
+    config GW_PIN_SD_D0
+        int "microSD DAT0 (GNSS port pin 3, WAKE_UP)"
+        default 40
+        help
+            Carrier rev B: these three pins carried the charger's charge-off
+            and status lines on rev A. Those moved to the carrier's I2C
+            expander, and the pins now run the card in 1-bit SD mode.
+    config GW_SD_FREQ_KHZ
+        int "microSD bus clock (kHz)"
+        default 10000
+        range 400 20000
+        help
+            Half the 20 MHz the SD spec allows in default-speed mode: the
+            signals travel over the GNSS cable to the carrier, and 1-bit at
+            10 MHz is still about 1 MB/s, 50 times what an I2C-to-SPI bridge
+            could manage. Raise it once a real board shows clean edges.
+    config GW_PIN_GNSS_RAIL
+        int "GPIO switching the GNSS port's 3.3 V rail (VGNSS_Ctrl), -1 if unknown"
+        default 34
+        help
+            GPIO34, active low: Meshtastic's heltec_v4 variant (PIN_GPS_EN 34,
+            GPS_EN_ACTIVE LOW). VERIFY on a V4.3 board. With -1 the firmware
+            assumes the rail is already on and says so at boot.
+    config GW_GNSS_RAIL_ON_LEVEL
+        int "Level that switches the GNSS rail on"
+        default 0
+        range 0 1
+
+    config GW_WIFI_SSID
+        string "The booth's WiFi name"
+        default "Free Mesh Booth"
+        help
+            Open network, no password: anyone nearby may use the booth. It
+            serves the booth page and Reticulum, nothing else, so it is not
+            an internet hotspot.
+    config GW_WIFI_CHANNEL
+        int "WiFi channel"
+        default 6
+        range 1 11
+    config GW_WIFI_MAX_STATIONS
+        int "Phones connected at once"
+        default 8
+        range 1 10
+        help
+            Each booth visitor holds a WebSocket, and the web server keeps
+            at most 12 sockets open (it drops the longest-idle one when full).
+
+    config GW_LORA_FREQ_HZ
+        int "LoRa frequency (Hz), 0 for radio off"
+        default 0
+        help
+            Off until set, on purpose: which frequencies, bandwidths and
+            powers are legal depends on where the box stands (in the US,
+            902-928 MHz under FCC part 15; in Europe, 863-870 MHz with duty
+            cycle limits). It must also match the mesh it joins: every
+            radio on a LoRa channel needs the same frequency, bandwidth,
+            spreading factor and coding rate, as RNS's RNodeInterface sets
+            them.
+    config GW_LORA_BW_HZ
+        int "LoRa bandwidth (Hz)"
+        default 125000
+    config GW_LORA_SF
+        int "LoRa spreading factor"
+        default 8
+        range 5 12
+    config GW_LORA_CR
+        int "LoRa coding rate denominator (5 = 4/5 ... 8 = 4/8)"
+        default 5
+        range 5 8
+    config GW_LORA_TX_DBM
+        int "SX1262 output power (dBm), before the Heltec's PA"
+        default 2
+        range -9 22
+        help
+            The chip's own output. The Heltec V4's front end adds gain on
+            top (VERIFY how much on a board), so the antenna sees more than
+            this. 2 is RNode's power-up value: low on purpose until the
+            operator sets what their region allows.
+    config GW_LORA_TCXO
+        bool "The SX1262's TCXO is powered from DIO3 (1.8 V)"
+        default y
+    config GW_MESHT_LISTEN_S
+        int "Seconds per visit to a Meshtastic channel, 0 for never"
+        default 30
+        range 0 600
+        help
+            Now and then the radio leaves Reticulum's channel to listen on
+            a Meshtastic preset's, and counts the Meshtastic nodes it hears
+            from the clear part of their packets (gw_mesht.h). It never
+            sends there and never decrypts anything. While it's away it is
+            deaf to Reticulum: 30 s every 600 s is 30 of every 630 s,
+            4.8 %. What Reticulum queues meanwhile waits for it.
+    config GW_MESHT_EVERY_S
+        int "Seconds on Reticulum's channel between Meshtastic visits"
+        default 600
+        range 10 86400
+    config GW_MESHT_FREQ_HZ
+        int "Meshtastic channel frequency (Hz)"
+        default 906875000
+        help
+            The default is the US LongFast channel with a blank name: slot
+            20 of 104 in 902-928 MHz, the same 906.875 MHz Meshtastic's
+            documentation gives. Other regions and presets have other
+            frequencies; the four settings must match the mesh's.
+    config GW_MESHT_BW_HZ
+        int "Meshtastic channel bandwidth (Hz)"
+        default 250000
+    config GW_MESHT_SF
+        int "Meshtastic spreading factor"
+        default 11
+        range 5 12
+    config GW_MESHT_CR
+        int "Meshtastic coding rate denominator"
+        default 5
+        range 5 8
+    config GW_PIN_LORA_NSS
+        int "LoRa SPI chip select"
+        default 8
+    config GW_PIN_LORA_SCK
+        int "LoRa SPI clock"
+        default 9
+    config GW_PIN_LORA_MOSI
+        int "LoRa SPI MOSI"
+        default 10
+    config GW_PIN_LORA_MISO
+        int "LoRa SPI MISO"
+        default 11
+    config GW_PIN_LORA_RST
+        int "LoRa NRESET"
+        default 12
+    config GW_PIN_LORA_BUSY
+        int "LoRa BUSY"
+        default 13
+    config GW_PIN_LORA_DIO1
+        int "LoRa DIO1"
+        default 14
+        help
+            Heltec V4 pins, from Meshtastic's heltec_v4 variant and
+            RNode_Firmware's Boards.h, which agree. VERIFY on a board.
+
+    config GW_UPLINK_HOST
+        string "Reticulum TCP server to join as an uplink (empty: none)"
+        default ""
+        help
+            The box connects out to this host as a TCP client, speaking
+            Python RNS's TCPInterface framing. In the emulator, which has no
+            LoRa radio, this is how the box reaches the rest of the mesh:
+            10.0.2.2 is QEMU's name for the PC.
+    config GW_UPLINK_PORT
+        int "Uplink port"
+        default 4242
+
+    config GW_SHUTDOWN_TIMEOUT_MS
+        int "Cut power this long after the switch goes off, even if not finished"
+        default 10000
+    config GW_TELEMETRY_MS
+        int "Battery and charger reading interval (ms)"
+        default 10000
+
+endmenu

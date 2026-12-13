@@ -1,0 +1,8 @@
+build*/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+third_party/src/
+main/booth_files.c
+main/booth_files.c.tmp

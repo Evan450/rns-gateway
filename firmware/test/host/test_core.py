@@ -1,0 +1,315 @@
+# test_core.py - gw_core against the simulated board, on the PC.
+# Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later.
+import ctypes
+
+import pytest
+
+# gw_power_state_t / gw_power_event_t, as in gw_power.h
+NO_CONTROLLER, RUNNING, SHUTTING_DOWN, RELEASED = range(4)
+EV_NONE, EV_HOLDING, EV_SHUTDOWN, EV_RELEASED, EV_RESTART, EV_RESTORED = range(6)
+OFF, ON, SLOW, FAST = range(4)
+NACK, BAD = -1, -3
+
+
+def run_polls(rig, n, step=0.2):
+    """Poll n times, 200 ms apart, returning the events in order."""
+    evs = []
+    for _ in range(n):
+        rig.t += step
+        evs.append(rig.lib.host_power_poll(rig.ms()))
+    return evs
+
+
+# --- power switch and safe shutdown -------------------------------------------
+
+def test_start_takes_the_hold(rig):
+    rig.power_init(lambda ms: True)
+    assert rig.lib.host_power_start(0) == EV_HOLDING
+    assert rig.lib.host_power_state() == RUNNING
+    assert rig.board.hold
+    # latch high before the pin turns into an output: never a moment driving low
+    writes = rig.board.io.writes
+    first_latch = next(i for i, (reg, v) in enumerate(writes) if reg == 1 and v & 0x02)
+    first_dir = next(i for i, (reg, v) in enumerate(writes) if reg == 3 and not v & 0x02)
+    assert first_latch < first_dir
+    # and nothing else became an output: charging stays on, the card stays off
+    assert not rig.board.chg_off and not rig.board.card_power
+
+
+def test_switch_off_waits_for_safe_then_drops_the_hold(rig):
+    calls = []
+    rig.power_init(lambda ms: calls.append(ms) or len(calls) >= 3)
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    evs = run_polls(rig, 6)
+    assert evs[:2] == [EV_NONE, EV_SHUTDOWN]       # two readings: debounced
+    assert evs[2:5] == [EV_NONE, EV_NONE, EV_RELEASED]
+    assert calls == [200, 400, 600]                 # ms since the switch was seen off
+    assert not rig.board.hold and not rig.board.powered
+
+
+def test_a_single_off_reading_is_ignored(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    run_polls(rig, 1)
+    rig.board.switch_on = True
+    assert run_polls(rig, 5) == [EV_NONE] * 5
+    assert rig.lib.host_power_state() == RUNNING and rig.board.hold
+
+
+def test_prepare_that_never_finishes_is_cut_off_at_the_timeout(rig):
+    rig.power_init(lambda ms: False, timeout_ms=2000)
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    evs = run_polls(rig, 13)
+    assert EV_RELEASED in evs
+    released_at = 200 * (evs.index(EV_RELEASED) + 1)
+    assert 2000 + 400 <= released_at <= 2000 + 600   # 2 s after the debounced off
+    assert not rig.board.powered
+
+
+def test_reboot_with_the_switch_off_finishes_the_shutdown(rig):
+    # A watchdog reset mid-shutdown: the expander kept its latch, so we are
+    # still powered, and the switch already reads off.
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    rig.power_init(lambda ms: True)                # the firmware boots again
+    assert rig.lib.host_power_start(rig.ms()) == EV_SHUTDOWN
+    assert run_polls(rig, 1) == [EV_RELEASED]
+    assert not rig.board.powered
+
+
+def test_a_reset_expander_gets_its_hold_back(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.board.io.reset()                           # rail glitch: all inputs, hold gone
+    assert not rig.board.hold
+    assert run_polls(rig, 1) == [EV_RESTORED]
+    assert rig.board.hold and rig.lib.host_power_restores() == 1
+
+
+CHG_OFF, STAT1, STAT2, SD_EN, SD_CDN, HOLD = 0x04, 0x08, 0x10, 0x20, 0x40, 0x02
+
+
+def test_other_pins_on_the_expander_leave_the_hold_alone(rig):
+    # Carrier rev B shares the chip: charge-off and the card's power are set
+    # through masked writes that must never touch the hold, or each other.
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    assert rig.lib.host_power_set_outputs(SD_EN, SD_EN) == 0
+    assert rig.board.card_power and rig.board.hold and not rig.board.chg_off
+    assert rig.lib.host_power_set_outputs(CHG_OFF, CHG_OFF) == 0
+    assert rig.board.chg_off and rig.board.card_power and rig.board.hold
+    assert rig.lib.host_power_set_outputs(SD_EN, 0) == 0
+    assert not rig.board.card_power and rig.board.chg_off and rig.board.hold
+    assert rig.lib.host_power_release_outputs(CHG_OFF) == 0
+    assert not rig.board.chg_off and rig.board.hold
+
+
+def test_only_the_handshake_moves_the_hold(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    assert rig.lib.host_power_set_outputs(HOLD, 0) == BAD
+    assert rig.lib.host_power_release_outputs(HOLD) == BAD
+    assert rig.board.hold
+
+
+def test_a_glitch_puts_charge_off_and_the_card_back_too(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.lib.host_power_set_outputs(SD_EN | CHG_OFF, SD_EN | CHG_OFF)
+    rig.board.io.reset()
+    assert not rig.board.card_power and not rig.board.chg_off
+    assert run_polls(rig, 1) == [EV_RESTORED]
+    assert rig.board.hold and rig.board.card_power and rig.board.chg_off
+
+
+def test_dropping_the_hold_keeps_the_other_outputs(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.lib.host_power_set_outputs(CHG_OFF, CHG_OFF)
+    rig.board.usb = True                            # stays alive after the release
+    rig.board.switch_on = False
+    assert EV_RELEASED in run_polls(rig, 4)
+    assert not rig.board.hold and rig.board.chg_off
+
+
+def test_inputs_carry_the_charger_and_the_card(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    pins = rig.lib.host_power_read_inputs()
+    assert pins & STAT1 and pins & STAT2 and pins & SD_CDN     # idle charger, no card
+    rig.board.stat1_high = False
+    rig.board.card_in = True
+    pins = rig.lib.host_power_read_inputs()
+    assert not pins & STAT1 and pins & STAT2 and not pins & SD_CDN
+
+
+def test_missing_controller_then_found(rig):
+    rig.board.rail_on = False                      # rail not switched on yet
+    rig.power_init(lambda ms: True)
+    assert rig.lib.host_power_start(0) == EV_NONE
+    assert rig.lib.host_power_state() == NO_CONTROLLER
+    assert run_polls(rig, 2) == [EV_NONE, EV_NONE]
+    rig.board.rail_on = True
+    assert run_polls(rig, 1) == [EV_HOLDING]
+    assert rig.board.hold
+
+
+def test_switch_back_on_mid_shutdown_finishes_then_restarts(rig):
+    done = {"ok": False}
+    rig.power_init(lambda ms: done["ok"])
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    run_polls(rig, 2)
+    rig.board.switch_on = True                     # changed their mind
+    assert run_polls(rig, 2) == [EV_NONE, EV_NONE]
+    done["ok"] = True
+    assert run_polls(rig, 1) == [EV_RELEASED]      # the switch keeps it powered
+    assert rig.board.powered
+    assert run_polls(rig, 2) == [EV_NONE, EV_RESTART]
+
+
+def test_on_usb_with_the_switch_off_it_stays_halted(rig):
+    rig.board.usb = True
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    rig.board.switch_on = False
+    evs = run_polls(rig, 3)
+    assert evs[-1] == EV_RELEASED and rig.board.powered
+    assert run_polls(rig, 20) == [EV_NONE] * 20    # no restart loop
+    assert rig.lib.host_power_state() == RELEASED
+
+
+# --- lights and button --------------------------------------------------------
+
+def test_lights_start_dark_without_a_flash(rig):
+    rig.lib.host_lights_init()
+    assert rig.lib.host_lights_start() == 0
+    w = rig.board.lights.writes
+    assert w.index((1, 0xFF)) < w.index((3, 0xF0))
+    assert rig.board.lit() == [False] * 4
+
+
+def test_light_modes_on_the_real_pins(rig):
+    lib = rig.lib
+    lib.host_lights_init()
+    lib.host_lights_set(0, ON)
+    lib.host_lights_set(2, SLOW)
+    lib.host_lights_set(3, FAST)
+    lib.host_lights_update(0)
+    assert rig.board.lit() == [True, False, True, True]
+    lib.host_lights_update(600)                    # slow off at 500-999; fast on at 500-624
+    assert rig.board.lit() == [True, False, False, True]
+    lib.host_lights_update(700)                    # fast off at 625-749
+    assert rig.board.lit() == [True, False, False, False]
+
+
+def test_activity_flash_and_no_redundant_writes(rig):
+    lib = rig.lib
+    lib.host_lights_init()
+    lib.host_lights_update(0)
+    n = len(rig.board.lights.writes)
+    lib.host_lights_update(10)
+    assert len(rig.board.lights.writes) == n       # nothing changed, nothing written
+    lib.host_lights_flash(1, 20, 60)
+    lib.host_lights_update(20)
+    assert rig.board.lit()[1]
+    lib.host_lights_update(79)
+    assert rig.board.lit()[1]
+    lib.host_lights_update(80)
+    assert not rig.board.lit()[1]
+
+
+def test_lights_board_plugged_in_late(rig):
+    lib = rig.lib
+    del rig.board.devices[0x20]
+    lib.host_lights_init()
+    lib.host_lights_set(0, ON)
+    assert lib.host_lights_update(0) == NACK
+    rig.board.devices[0x20] = rig.board.lights
+    assert lib.host_lights_update(25) == 0
+    assert rig.board.lit()[0]
+
+
+def test_button_debounce(rig):
+    lib = rig.lib
+    lib.host_lights_init()
+    lib.host_lights_start()
+    seq = [0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0]   # raw samples, 25 ms apart
+    got = []
+    for s in seq:
+        rig.board.button = bool(s)
+        got.append(lib.host_button_poll())
+    assert got.count(1) == 2                       # the lone blip at index 1 doesn't count
+    assert got.index(1) == 5
+    assert lib.host_button_presses() == 2
+
+
+# --- INA228 ---------------------------------------------------------------------
+
+def read_ina(lib):
+    buf = (ctypes.c_float * 7)()
+    assert lib.host_ina_read(buf) == 0
+    return dict(zip(("v", "vsh", "i", "p", "e", "q", "t"), buf))
+
+
+def test_ina228_calibration_and_readings(rig):
+    lib = rig.lib
+    assert lib.host_ina_start(0.1, 1.0) == 0
+    assert lib.host_ina_shunt_cal() == 2500
+    rig.board.vbat, rig.board.current_a, rig.board.die_c = 3.912, 0.0852, 31.5
+    r = read_ina(lib)
+    assert r["v"] == pytest.approx(3.912, abs=200e-6)
+    assert r["i"] == pytest.approx(0.0852, abs=2e-6)
+    assert r["vsh"] == pytest.approx(0.00852, abs=1e-6)
+    assert r["p"] == pytest.approx(3.912 * 0.0852, rel=1e-4)
+    assert r["t"] == pytest.approx(31.5, abs=0.01)
+
+
+def test_ina228_charge_and_energy_accumulate(rig):
+    lib = rig.lib
+    lib.host_ina_start(0.1, 1.0)
+    rig.board.vbat, rig.board.current_a = 4.0, 0.1
+    read_ina(lib)
+    rig.t += 3600                                  # an hour at 100 mA
+    r = read_ina(lib)
+    assert r["q"] == pytest.approx(360.0, rel=1e-3)    # coulombs = 100 mAh
+    assert r["e"] == pytest.approx(1440.0, rel=1e-3)   # joules = 0.4 Wh
+    rig.board.current_a = -0.05                    # current reversed
+    rig.t += 3600
+    r = read_ina(lib)
+    assert r["i"] == pytest.approx(-0.05, abs=2e-6)
+    assert r["q"] == pytest.approx(180.0, rel=1e-3)
+
+
+def test_ina228_refuses_a_chip_that_isnt_one(rig):
+    rig.board.ina.regs16[0x3F] = 0x2271            # an INA229-ish die ID
+    assert rig.lib.host_ina_start(0.1, 1.0) == BAD
+
+
+def test_ina228_absent(rig):
+    del rig.board.devices[0x40]
+    assert rig.lib.host_ina_start(0.1, 1.0) == NACK
+
+
+# --- charger status and the Battery light ----------------------------------------
+
+def test_charge_decode_matches_the_datasheet(rig):
+    lib = rig.lib
+    IDLE, CHARGING, DONE, INVALID = range(4)
+    assert lib.host_charge_decode(0, 1) == CHARGING
+    assert lib.host_charge_decode(1, 0) == DONE
+    assert lib.host_charge_decode(1, 1) == IDLE
+    assert lib.host_charge_decode(0, 0) == INVALID
+
+
+def test_battery_light_policy(rig):
+    lib = rig.lib
+    IDLE, CHARGING, DONE = 0, 1, 2
+    assert lib.host_battery_light(CHARGING, 1, 3.2) == ON     # charging wins over low
+    assert lib.host_battery_light(IDLE, 1, 3.39) == SLOW
+    assert lib.host_battery_light(IDLE, 1, 3.41) == OFF
+    assert lib.host_battery_light(DONE, 0, 0.0) == OFF

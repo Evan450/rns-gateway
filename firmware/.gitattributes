@@ -1,0 +1,4 @@
+# Patches must apply byte for byte (0001 for Crypto carries CRLF lines on
+# purpose), and bash rejects CRLF scripts: no line-ending conversion here.
+*.patch -text
+*.sh text eol=lf

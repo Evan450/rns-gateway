@@ -1,0 +1,42 @@
+From: rns-gateway
+Subject: Make the CMake-built interop senders actually meet their peers
+
+The per-test UDP ports were set on each sender's main.cpp, but the
+defaults are read in UDPInterface.cpp, built once into a shared static
+library with no ports set, so every CMake-built sender bound 0.0.0.0:4242
+and never met its Python peer. Also give the packet sender time to mine a
+full-cost announce stamp: the one scenario where Python must accept our
+announce gave up after 30 s, shorter than mining often takes.
+---
+diff --git a/test_interop/CMakeLists.txt b/test_interop/CMakeLists.txt
+index 9c60ebf..337b964 100644
+--- a/test_interop/CMakeLists.txt
++++ b/test_interop/CMakeLists.txt
+@@ -8,8 +8,9 @@ function(rns_add_interop name src_path local_port remote_port)
+         message(WARNING "Skipping interop sender '${name}': ${src_path} not found")
+         return()
+     endif()
+-    add_executable(${name} ${src_path})
+-    target_link_libraries(${name} PRIVATE microReticulum udp_interface)
++    add_executable(${name} ${src_path} ${PROJECT_SOURCE_DIR}/examples/common/udp_interface/UDPInterface.cpp)
++    target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/examples/common/udp_interface)
++    target_link_libraries(${name} PRIVATE microReticulum)
+     target_compile_definitions(${name} PRIVATE
+         "DEFAULT_UDP_LOCAL_HOST=\"127.0.0.1\""
+         "DEFAULT_UDP_REMOTE_HOST=\"127.0.0.1\""
+diff --git a/test_interop/packet_interop_sender/src/main.cpp b/test_interop/packet_interop_sender/src/main.cpp
+index 7a9b519..3648999 100644
+--- a/test_interop/packet_interop_sender/src/main.cpp
++++ b/test_interop/packet_interop_sender/src/main.cpp
+@@ -123,7 +123,10 @@ int main() {
+ 	printf("[cpp] announced own destination %s\n",
+ 	       local_destination.hash().toHex().c_str());
+ 
+-	const double TIMEOUT_S = 30.0;
++	// Mining a full-cost (25) announce stamp on one throttled core can take
++	// well over 30 s, and this is the one scenario that needs Python to accept
++	// our announce. (rns-gateway patch)
++	const double TIMEOUT_S = 180.0;
+ 	const double start = RNS::Utilities::OS::time();
+ 	double last_re_announce = start;
+ 
