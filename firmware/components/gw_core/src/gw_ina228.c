@@ -62,6 +62,22 @@ int gw_ina228_start(gw_ina228_t *m, const gw_i2c_t *bus, float r_shunt_ohm, floa
     return err;
 }
 
+int gw_ina228_fresh(gw_ina228_t *m, bool *yes)
+{
+    if (!m->ready) return GW_ERR_IO;
+    uint16_t v;
+    int err = rd16(m, INA228_DIAG_ALRT, &v);
+    // CNVRF. Reading it here clears it, and so did gw_ina228_start()'s write to ADC_CONFIG.
+    if (!err) *yes = (v & 0x0002) != 0;
+    return err;
+}
+
+int gw_ina228_shutdown(gw_ina228_t *m)
+{
+    m->ready = false;
+    return wr16(m, INA228_ADC_CONFIG, GW_INA228_ADC_CONFIG & 0x0FFF);   // MODE 0
+}
+
 int gw_ina228_read(gw_ina228_t *m, gw_ina228_reading_t *out)
 {
     if (!m->ready) return GW_ERR_IO;

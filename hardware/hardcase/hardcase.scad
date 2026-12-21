@@ -56,7 +56,7 @@ case_floor_t = 3.0;           // VERIFY: floor thickness, sets the bracket's bol
 fit = 1.0;                    // tray and retainer outline inside the case's: room for the draft
 
 // ---- what goes in (same parts and sizes as ../enclosure/case.scad) ---------------------------
-board = [106, 47, 1.6];       // carrier rev B (rev A: 90)
+board = [106, 47, 1.6];       // carrier rev B and C (rev A: 90)
 standoff = 4.0;
 cell_top = 21.5;              // VERIFY: as in the printed case
 cell_d = 18.6;

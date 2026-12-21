@@ -219,7 +219,7 @@ static void start_http(void)
     if (s_http || s_stopped) return;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_open_sockets = 12;     // the server keeps 3 more for itself; CONFIG_LWIP_MAX_SOCKETS is 16
+    cfg.max_open_sockets = 12;     // the server keeps 3 more for itself; CONFIG_LWIP_MAX_SOCKETS is 20
     cfg.lru_purge_enable = true;   // when full, the longest-idle connection makes room
     cfg.close_fn = sock_closed;
     cfg.max_uri_handlers = 4;

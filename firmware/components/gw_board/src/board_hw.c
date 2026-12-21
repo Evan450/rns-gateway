@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later.
 //
 // Builds, but has never run: there is no board yet. The pins come from
-// Kconfig (main/Kconfig.projbuild), read off the Heltec V4.2 schematic.
+// Kconfig (main/Kconfig.projbuild), read off Heltec's V4.2 and V4.3 schematics.
 #include "sdkconfig.h"
 #if !CONFIG_GW_SIM
 #include "driver/gpio.h"
@@ -10,6 +10,7 @@
 #include "driver/spi_master.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -72,26 +73,11 @@ esp_err_t gw_board_init(void)
     esp_err_t err = i2c_new_master_bus(&cfg, &s_bus);
     if (err) return err;
 
-#if CONFIG_GW_PIN_GNSS_RAIL >= 0
-    gpio_config_t rail = {.pin_bit_mask = 1ULL << CONFIG_GW_PIN_GNSS_RAIL, .mode = GPIO_MODE_OUTPUT};
-    gpio_config(&rail);
-#else
-    ESP_LOGW(TAG, "GNSS rail pin not set (VERIFY VGNSS_Ctrl): assuming the rail is on");
-#endif
     radio_init();
     return ESP_OK;
 }
 
 const gw_i2c_t *gw_board_i2c(void) { return &s_i2c; }
-
-void gw_board_rail(bool on)
-{
-#if CONFIG_GW_PIN_GNSS_RAIL >= 0
-    gpio_set_level(CONFIG_GW_PIN_GNSS_RAIL, on ? CONFIG_GW_GNSS_RAIL_ON_LEVEL : !CONFIG_GW_GNSS_RAIL_ON_LEVEL);
-#else
-    (void)on;
-#endif
-}
 
 // ---- the LoRa radio and its front end -------------------------------------------------
 //
@@ -161,6 +147,8 @@ static void radio_init(void)
     };
     gpio_config(&out);
     gpio_set_level(CONFIG_GW_PIN_LORA_RST, 1);
+    gpio_hold_dis(CONFIG_GW_PIN_LORA_RST);   // frozen by gw_board_deep_sleep()
+    gpio_hold_dis(FEM_POWER);
     gpio_config_t in = {
         .pin_bit_mask = 1ULL << CONFIG_GW_PIN_LORA_BUSY | 1ULL << CONFIG_GW_PIN_LORA_DIO1 | 1ULL << FEM_CSD,
         .mode = GPIO_MODE_INPUT,
@@ -199,6 +187,19 @@ static void radio_init(void)
 }
 
 const gw_radio_bus_t *gw_board_radio(void) { return s_radio_ok ? &s_radio : NULL; }
+
+void gw_board_deep_sleep(uint32_t seconds)
+{
+    // Asleep, the pins float unless they're frozen. V4.3's R41 pulls FEM_POWER
+    // up, so the front end's supply would come back on. NRESET stays high, or
+    // the radio could wake into standby. Both are RTC pins, which hold through
+    // deep sleep. VERIFY: measure the box's sleep current.
+    gpio_set_level(FEM_POWER, 0);
+    gpio_hold_en(FEM_POWER);
+    gpio_hold_en(CONFIG_GW_PIN_LORA_RST);
+    esp_sleep_enable_timer_wakeup((uint64_t)seconds * 1000000);
+    esp_deep_sleep_start();
+}
 
 const char *gw_board_name(void) { return "heltec-v4"; }
 #endif

@@ -37,11 +37,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "nvs.h"
 #include "sdkconfig.h"
-#if !CONFIG_GW_SIM
-#include "bootloader_random.h"
-#endif
 
 #define USTORE_USE_NOOPFS 1
 #include <microStore/FileSystem.h>
@@ -443,39 +439,15 @@ unsigned replay_to(RNS::Interface &iface)
 
 // ---- identity -----------------------------------------------------------------------------------
 
-RNS::Identity load_identity()
+RNS::Identity load_identity(const gw_node_config_t *cfg)
 {
-    nvs_handle_t h;
-    bool have_nvs = nvs_open("rns", NVS_READWRITE, &h) == ESP_OK;
-    uint8_t key[64];
-    size_t len = sizeof key;
-    if (have_nvs && nvs_get_blob(h, "transport_id", key, &len) == ESP_OK && len == sizeof key) {
-        RNS::Identity id(false);
-        if (id.load_private_key(Bytes(key, sizeof key))) {
-            nvs_close(h);
-            memset(key, 0, sizeof key);
-            ESP_LOGI(TAG, "RNS NODE identity=%s stored", id.hash().toHex().c_str());
-            return id;
-        }
-        ESP_LOGW(TAG, "RNS NODE stored identity is damaged: making a new one");
+    RNS::Identity id(false);
+    if (!cfg->identity_key || !id.load_private_key(Bytes(cfg->identity_key, 64))) {
+        // Never seen: any 64 bytes make a key. Run anyway, on one of our own.
+        ESP_LOGE(TAG, "RNS NODE identity key refused: using a temporary one");
+        return RNS::Identity(true);
     }
-    // The ESP32's RNG is only truly random while the radio runs or the
-    // bootloader's entropy source is on. This identity lives forever, so make
-    // sure (README "Must do before the first real identity is made").
-#if !CONFIG_GW_SIM
-    bootloader_random_enable();
-#endif
-    RNS::Identity id(true);
-#if !CONFIG_GW_SIM
-    bootloader_random_disable();
-#endif
-    Bytes prv = id.get_private_key();
-    if (have_nvs && prv.size() == 64) {
-        nvs_set_blob(h, "transport_id", prv.data(), prv.size());
-        nvs_commit(h);
-    }
-    if (have_nvs) nvs_close(h);
-    ESP_LOGI(TAG, "RNS NODE identity=%s new%s", id.hash().toHex().c_str(), have_nvs ? "" : " (not saved: no NVS)");
+    ESP_LOGI(TAG, "RNS NODE identity=%s %s", id.hash().toHex().c_str(), cfg->identity_note);
     return id;
 }
 
@@ -580,7 +552,7 @@ extern "C" void gw_node_run(const gw_node_config_t *cfg)
         static microStore::FileSystem fs{microStore::Adapters::NoopFileSystem()};
         RNS::Utilities::OS::register_filesystem(fs);
 
-        static RNS::Identity identity = load_identity();
+        static RNS::Identity identity = load_identity(cfg);
         RNS::Transport::identity(identity);
 
         if (cfg->uplink_host && *cfg->uplink_host) {

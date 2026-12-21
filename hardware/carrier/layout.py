@@ -65,4 +65,4 @@ FANOUT = {("U1", "3"): (-1.5, 0.0), ("U1", "5"): (0.0, 1.5)}
 
 POWER_NETS = {"PANEL+", "VIN", "PH", "SRP", "VBAT", "VBAT_H", "CELL_N", "BN", "Q5_D", "VSW", "GND"}
 
-SILK = [("rns-gateway", 98.0, 34.0, 1.0), ("carrier rev B", 98.0, 36.0, 1.0)]
+SILK = [("rns-gateway", 98.0, 34.0, 1.0), ("carrier rev C", 98.0, 36.0, 1.0)]

@@ -51,18 +51,6 @@ menu "RNS gateway"
             signals travel over the GNSS cable to the carrier, and 1-bit at
             10 MHz is still about 1 MB/s, 50 times what an I2C-to-SPI bridge
             could manage. Raise it once a real board shows clean edges.
-    config GW_PIN_GNSS_RAIL
-        int "GPIO switching the GNSS port's 3.3 V rail (VGNSS_Ctrl), -1 if unknown"
-        default 34
-        help
-            GPIO34, active low: Meshtastic's heltec_v4 variant (PIN_GPS_EN 34,
-            GPS_EN_ACTIVE LOW). VERIFY on a V4.3 board. With -1 the firmware
-            assumes the rail is already on and says so at boot.
-    config GW_GNSS_RAIL_ON_LEVEL
-        int "Level that switches the GNSS rail on"
-        default 0
-        range 0 1
-
     config GW_WIFI_SSID
         string "The booth's WiFi name"
         default "Free Mesh Booth"
@@ -190,6 +178,14 @@ menu "RNS gateway"
     config GW_SHUTDOWN_TIMEOUT_MS
         int "Cut power this long after the switch goes off, even if not finished"
         default 10000
+    config GW_LOWBATT_SLEEP_S
+        int "Seconds asleep between looks at a flat battery"
+        default 600
+        range 10 86400
+        help
+            Below 3.20 V the box closes everything and sleeps (gw_lowbatt.h).
+            It wakes this often to see whether the panel has brought the cell
+            back to 3.50 V. Each look takes about half a second.
     config GW_TELEMETRY_MS
         int "Battery and charger reading interval (ms)"
         default 10000

@@ -8,11 +8,12 @@
 //   <seq> H                      -> <seq> A <name>    hello; tells the sim the ESP just reset
 //   <seq> I <addr> <whex|-> <n>  -> <seq> A <rhex|->  I2C write, then read n bytes;
 //                                   <seq> N            no acknowledge
-//   <seq> G RAIL <0|1>           -> <seq> A           drive the GNSS rail's switch
 //   <seq> S <whex>               -> <seq> A <rhex>    one SPI transaction with the SX1262
 //   <seq> R RESET                -> <seq> A           pulse the radio's NRESET
 //   <seq> R IRQ                  -> <seq> A <0|1>     the radio's DIO1
 //   <seq> R MODE <0|1|2>         -> <seq> A           the RF front end: off, receive, transmit
+//   <seq> Z <seconds>            -> no reply          deep sleep: the sim stops the ESP32 and
+//                                                     boots it again when the time is up
 //
 // The sequence number is there because a reset can strike mid-line: the half
 // line left behind merges with the next request, and an untagged protocol then
@@ -197,10 +198,11 @@ esp_err_t gw_board_init(void)
 
 const gw_i2c_t *gw_board_i2c(void) { return &s_i2c; }
 
-void gw_board_rail(bool on)
+void gw_board_deep_sleep(uint32_t seconds)
 {
-    char reply[16];
-    simple(on ? "G RAIL 1" : "G RAIL 0", reply, sizeof reply);
+    char line[24], reply[16];
+    snprintf(line, sizeof line, "Z %lu", (unsigned long)seconds);
+    for (;;) simple(line, reply, sizeof reply);
 }
 
 const char *gw_board_name(void) { return "qemu-sim"; }

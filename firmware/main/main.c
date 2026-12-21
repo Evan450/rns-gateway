@@ -5,7 +5,7 @@
 // cleanly when the interior switch is turned off, drives the four lights and
 // the booth button, and reads the battery. It also starts the Reticulum
 // transport node (components/microreticulum/gw_node.cpp), which serves the
-// booth's visitors. The LoRa interface is still to come.
+// booth's visitors, and runs the LoRa radio once it has a frequency set.
 //
 // Log lines tagged "gw" are a stable interface: sim/test_emulator.py reads
 // them to check what the firmware did.
@@ -26,6 +26,8 @@
 #include "gw_board.h"
 #include "gw_ina228.h"
 #include "gw_lights.h"
+#include "gw_lora.h"
+#include "gw_lowbatt.h"
 #include "gw_power.h"
 #include "gw_node.h"
 #include "gw_rns.h"
@@ -40,6 +42,9 @@ static SemaphoreHandle_t s_lock;   // guards s_status and the lights
 static SemaphoreHandle_t s_io_lock;   // guards the carrier's expander (power, charger, card)
 static gw_status_t s_status;
 static nvs_handle_t s_nvs;
+static volatile bool s_flat;       // the battery guard says stop (telemetry_task -> power_task)
+static uint8_t s_ident_key[GW_IDENT_KEY];
+static gw_ident_t s_ident;
 
 uint32_t gw_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -68,10 +73,13 @@ void gw_activity(void)
 }
 
 // --- boot record --------------------------------------------------------------
-// "clean" is 0 while running and 1 once a shutdown finished, so the next boot
-// can say whether the box was last switched off properly or just lost power.
+// "clean" in NVS says how the last run ended. It is 0 while running and set to
+// something else once everything is closed, so the next boot can tell a box
+// that was switched off properly from one that just lost power.
+enum { RUN_CUT_SHORT = 0, RUN_SWITCHED_OFF = 1, RUN_NONE_YET = 2, RUN_FLAT_BATTERY = 3 };
+static uint8_t s_last_run = RUN_NONE_YET;
 
-static void boot_record(void)
+static void nvs_start(void)
 {
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -81,18 +89,33 @@ static void boot_record(void)
     if (!err) err = nvs_open("gw", NVS_READWRITE, &s_nvs);
     if (err) {
         ESP_LOGE(TAG, "NVS unavailable: %s", esp_err_to_name(err));
+        s_nvs = 0;
         return;
     }
-    uint8_t clean = 2;
+    nvs_get_u8(s_nvs, "clean", &s_last_run);
+}
+
+static void record_run(uint8_t how)
+{
+    if (!s_nvs) return;
+    nvs_set_u8(s_nvs, "clean", how);
+    nvs_commit(s_nvs);
+}
+
+static void boot_record(void)
+{
+    static const char *const ends[] = {
+        [RUN_CUT_SHORT] = "unclean", [RUN_SWITCHED_OFF] = "clean", [RUN_NONE_YET] = "first-boot",
+        [RUN_FLAT_BATTERY] = "low-battery",
+    };
+    s_status.last_poweroff = s_last_run < sizeof ends / sizeof ends[0] ? ends[s_last_run] : "unknown";
+    if (!s_nvs) return;
     uint32_t boots = 0;
-    nvs_get_u8(s_nvs, "clean", &clean);
     nvs_get_u32(s_nvs, "boots", &boots);
     boots++;
-    nvs_set_u8(s_nvs, "clean", 0);
     nvs_set_u32(s_nvs, "boots", boots);
-    nvs_commit(s_nvs);
+    record_run(RUN_CUT_SHORT);   // until something says otherwise
     s_status.boots = boots;
-    s_status.last_poweroff = clean == 1 ? "clean" : clean == 0 ? "unclean" : "first-boot";
 
     static const char *const reasons[] = {
         [ESP_RST_UNKNOWN] = "unknown", [ESP_RST_POWERON] = "power-on", [ESP_RST_EXT] = "external",
@@ -106,11 +129,56 @@ static void boot_record(void)
              s_status.last_poweroff, why, gw_board_name());
 }
 
-static void mark_clean(void)
+// --- the battery guard ----------------------------------------------------------
+// Why, and the voltages: gw_lowbatt.h. Stopping goes through a restart, so
+// there is one way into deep sleep, from a fresh boot with nothing running.
+
+// Start the power monitor and wait for readings of its own: until then it still
+// shows whatever was there before.
+static int ina_start(void)
 {
-    if (!s_nvs) return;
-    nvs_set_u8(s_nvs, "clean", 1);
-    nvs_commit(s_nvs);
+    int err = gw_ina228_start(&s_ina, gw_board_i2c(), GW_INA228_SHUNT_OHM, GW_INA228_MAX_AMP);
+    bool fresh = false;
+    for (int i = 0; !err && !fresh && i < 25; i++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        err = gw_ina228_fresh(&s_ina, &fresh);
+    }
+    if (!err && !fresh) err = GW_ERR_IO;
+    s_ina.ready = !err;
+    return err;
+}
+
+// At boot, before the radios and the network: if the cell is too flat to run
+// on, go to sleep and look again later. Writes flash only the first time.
+static void sleep_if_flat(void)
+{
+    if (s_power.state != GW_PWR_RUNNING) return;   // switched off, or no carrier to measure with
+    gw_ina228_reading_t r = {0};
+    bool have = ina_start() == GW_OK && gw_ina228_read(&s_ina, &r) == GW_OK;
+    if (gw_lowbatt_may_start(have, r.vbus_v, r.current_a, s_last_run == RUN_FLAT_BATTERY)) return;
+    if (s_last_run != RUN_FLAT_BATTERY) record_run(RUN_FLAT_BATTERY);
+    ESP_LOGW(TAG, "LOWBATT vbus=%.3f: asleep for %d s", r.vbus_v, CONFIG_GW_LOWBATT_SLEEP_S);
+
+    // Two blinks, so someone who has just switched it on knows what's wrong.
+    for (int i = 0; i < 4; i++) {
+        gw_lights_set(&s_lights, GW_LIGHT_BATTERY, i % 2 ? GW_LIGHT_OFF : GW_LIGHT_ON);
+        gw_lights_update(&s_lights, gw_now_ms());
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+    if (gw_board_radio()) gw_lora_park(gw_board_radio());
+    gw_ina228_shutdown(&s_ina);
+    gw_power_let_go(&s_power);
+    gw_board_deep_sleep(CONFIG_GW_LOWBATT_SLEEP_S);
+}
+
+static void stop_for_flat_battery(void)
+{
+    ESP_LOGW(TAG, "LOWBATT under %.2f V: closing everything", GW_LOWBATT_STOP_V);
+    gw_net_stop();
+    gw_sd_stop();
+    record_run(RUN_FLAT_BATTERY);
+    vTaskDelay(pdMS_TO_TICKS(50));   // the console's last lines
+    esp_restart();                   // into sleep_if_flat()
 }
 
 // --- shutdown -----------------------------------------------------------------
@@ -154,7 +222,7 @@ static bool prepare_shutdown(void *ctx, uint32_t ms)
             abort();   // panic, then reboot: what a watchdog timeout leads to
         }
 #endif
-        mark_clean();
+        record_run(RUN_SWITCHED_OFF);
         ESP_LOGI(TAG, "SHUTDOWN safe after %lu ms", (unsigned long)ms);
         step = 2;
         return true;
@@ -197,6 +265,7 @@ static void power_task(void *arg)
         default:
             break;
         }
+        if (s_flat && s_power.state == GW_PWR_RUNNING) stop_for_flat_battery();
         vTaskDelay(pdMS_TO_TICKS(200));
     }
 }
@@ -228,13 +297,15 @@ static void ui_task(void *arg)
 static void telemetry_task(void *arg)
 {
     (void)arg;
+    gw_lowbatt_t guard = {0};
     for (;;) {
         if (!s_ina.ready) {
-            int err = gw_ina228_start(&s_ina, gw_board_i2c(), GW_INA228_SHUNT_OHM, GW_INA228_MAX_AMP);
+            int err = ina_start();
             if (err) ESP_LOGW(TAG, "INA228 not found (%d)", err);
         }
         gw_ina228_reading_t r = {0};
         bool have = s_ina.ready && gw_ina228_read(&s_ina, &r) == GW_OK;
+        if (gw_lowbatt_feed(&guard, have, r.vbus_v, r.current_a)) s_flat = true;
         uint8_t pins = 0xFF;   // unreadable: both status lines "high", which decodes as idle
         gw_power_read_inputs(&s_power, &pins);
         gw_charge_t chg = gw_charge_decode(pins & GW_IO_STAT1, pins & GW_IO_STAT2);
@@ -264,6 +335,9 @@ static void rns_task(void *arg)
 {
     gw_rns_selftest();
     gw_node_config_t cfg = {
+        .identity_key = s_ident_key,
+        .identity_note = s_ident == GW_IDENT_STORED ? "stored" : s_ident == GW_IDENT_NEW ? "new"
+                                                                                         : "temporary",
         .booth_send = gw_net_booth_send,
         .activity = gw_activity,
         .uplink_host = CONFIG_GW_UPLINK_HOST,
@@ -303,23 +377,20 @@ void app_main(void)
 {
     s_lock = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(gw_board_init());
-    // The carrier's chips live on the GNSS rail: on first, and never off again.
-    // Charging needs nothing: charge-off is an input until told otherwise, and
-    // R5 holds the charger on.
-    gw_board_rail(true);
-    vTaskDelay(pdMS_TO_TICKS(5));
-
-    // Take the hold before anything writes flash.
+    // Take the hold before anything writes flash. Charging needs nothing:
+    // charge-off is an input until told otherwise, and R5 holds the charger on.
     s_io_lock = xSemaphoreCreateMutex();
     gw_power_init(&s_power, gw_board_i2c(), prepare_shutdown, NULL, CONFIG_GW_SHUTDOWN_TIMEOUT_MS);
     gw_power_set_lock(&s_power, io_lock, io_unlock, s_io_lock);
     gw_power_event_t ev = gw_power_start(&s_power, gw_now_ms());
+    gw_lights_init(&s_lights, gw_board_i2c());
+    if (gw_lights_start(&s_lights)) ESP_LOGW(TAG, "lights board not found");
+    nvs_start();
+    sleep_if_flat();   // doesn't return if the cell is too flat to run on
     boot_record();
     ESP_LOGI(TAG, "POWER start %s (%s)", gw_power_state_name(s_power.state),
              ev == GW_PWR_EV_SHUTDOWN_STARTED ? "switch already off" : "ok");
-
-    gw_lights_init(&s_lights, gw_board_i2c());
-    if (gw_lights_start(&s_lights)) ESP_LOGW(TAG, "lights board not found");
+    s_ident = gw_ident_load(s_ident_key);   // before anything starts the radio or WiFi
 
     xTaskCreate(power_task, "power", 4096, NULL, 6, NULL);
     xTaskCreate(ui_task, "ui", 3072, NULL, 5, NULL);

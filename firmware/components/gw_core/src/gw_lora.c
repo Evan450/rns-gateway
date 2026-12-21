@@ -322,6 +322,15 @@ void gw_lora_stop(gw_lora_t *m)
     m->state = GW_LORA_OFF;
 }
 
+int gw_lora_park(const gw_radio_bus_t *bus)
+{
+    uint8_t w[2] = {OP_SLEEP, 0x00}, r[2];
+    bus->reset(bus->ctx);
+    int err = bus->wait_ready(bus->ctx, 100) ? GW_ERR_IO : bus->xfer(bus->ctx, w, r, sizeof w);
+    bus->rf_mode(bus->ctx, GW_RF_OFF);
+    return err;
+}
+
 bool gw_lora_send(gw_lora_t *m, const uint8_t *pkt, size_t len)
 {
     if (m->state == GW_LORA_OFF || len == 0 || len > GW_RNODE_MTU || m->qcount == GW_LORA_QUEUE) {

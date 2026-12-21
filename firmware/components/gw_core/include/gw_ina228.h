@@ -19,11 +19,12 @@
 enum {
     INA228_CONFIG = 0x00, INA228_ADC_CONFIG = 0x01, INA228_SHUNT_CAL = 0x02,
     INA228_VSHUNT = 0x04, INA228_VBUS = 0x05, INA228_DIETEMP = 0x06, INA228_CURRENT = 0x07,
-    INA228_POWER = 0x08, INA228_ENERGY = 0x09, INA228_CHARGE = 0x0A,
+    INA228_POWER = 0x08, INA228_ENERGY = 0x09, INA228_CHARGE = 0x0A, INA228_DIAG_ALRT = 0x0B,
     INA228_MANUFACTURER_ID = 0x3E, INA228_DEVICE_ID = 0x3F,
 };
 
-// Continuous bus + shunt + temperature, 1052 us per conversion, 64-sample average.
+// Continuous bus + shunt + temperature, 1052 us per conversion, 64-sample average:
+// a new set of readings every 202 ms.
 #define GW_INA228_ADC_CONFIG 0xFB6B
 
 typedef struct {
@@ -40,3 +41,9 @@ typedef struct {
 // Checks it really is an INA228, then programs the ADC and the calibration.
 int gw_ina228_start(gw_ina228_t *m, const gw_i2c_t *bus, float r_shunt_ohm, float max_current_a);
 int gw_ina228_read(gw_ina228_t *m, gw_ina228_reading_t *out);
+// Has it finished a set of readings since it was started, or since this was
+// last asked? Until then gw_ina228_read() returns what was there before: one
+// quick, unaveraged set after power-up, or readings from before the ESP32 slept.
+int gw_ina228_fresh(gw_ina228_t *m, bool *yes);
+// Stop converting, for as long as the ESP32 sleeps. gw_ina228_start() wakes it.
+int gw_ina228_shutdown(gw_ina228_t *m);

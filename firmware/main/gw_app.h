@@ -23,6 +23,11 @@ uint32_t gw_now_ms(void);
 void gw_status_get(gw_status_t *out);
 void gw_activity(void);   // flash the Activity light: someone used the gateway
 
+#define GW_IDENT_KEY 64   // bytes: an X25519 private key, then an Ed25519 seed
+typedef enum { GW_IDENT_TEMPORARY = 0, GW_IDENT_NEW, GW_IDENT_STORED } gw_ident_t;
+// The box's identity, made on the first boot. Call before the radio or WiFi starts.
+gw_ident_t gw_ident_load(uint8_t key[GW_IDENT_KEY]);
+
 void gw_net_start(void);
 void gw_net_stop(void);
 typedef struct {

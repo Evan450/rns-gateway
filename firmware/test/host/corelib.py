@@ -45,6 +45,7 @@ def build(out_dir: Path) -> ctypes.CDLL:
     sig = {
         "host_ina_start": ([F, F], C), "host_ina_read": ([ctypes.POINTER(F)], C),
         "host_battery_light": ([I, I, F], C),
+        "host_lowbatt_feed": ([I, F, F], C), "host_lowbatt_may_start": ([I, F, F, I], C),
         "host_power_start": ([U32], C), "host_power_poll": ([U32], C),
         "host_lights_lit": ([U32], C), "host_lights_update": ([U32], C),
         "host_lights_flash": ([I, U32, U32], None),

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from radio import MeshtasticPeer, RNodePeer
+from radio import SLEEP, MeshtasticPeer, RNodePeer
 from sdimage import make_fat16
 
 BOOT = r"gw: BOOT n=(\d+) last_poweroff=(\S+) reset=(\S+)"
@@ -68,6 +68,26 @@ def test_switch_off_shuts_down_cleanly_and_the_next_boot_knows(make_sim):
     boot(sim, n=2, poweroff="clean", since=mark)
 
 
+def test_the_identity_survives_losing_the_settings(make_sim):
+    # An unreadable settings partition gets erased, so the box can run. The
+    # identity has to come through that: everyone's paths lead to its hash.
+    ident = r"rns: RNS NODE identity=([0-9a-f]{32}) (\w+)"
+    sim = make_sim()
+    boot(sim)
+    first = sim.wait_for(ident, timeout=60)
+    assert first.group(2) == "new"
+    mark, ev = sim.mark(), len(sim.events)
+    sim.set(switch_on=False)
+    sim.wait_event("power off", since=ev)
+    with sim.lock, open(sim.flash, "r+b") as f:
+        f.seek(0x9000)                                     # nvs, in partitions.csv
+        f.write(bytes(0x6000))                             # what a failed erase can leave
+    sim.set(switch_on=True)
+    boot(sim, n=1, poweroff="first-boot", since=mark)      # the settings really are gone
+    again = sim.wait_for(ident, timeout=60, since=mark)
+    assert again.groups() == (first.group(1), "stored")
+
+
 def test_pulling_the_battery_is_reported_as_unclean(make_sim):
     sim = make_sim()
     boot(sim)
@@ -79,10 +99,12 @@ def test_pulling_the_battery_is_reported_as_unclean(make_sim):
     boot(sim, n=2, poweroff="unclean", since=mark)
 
 
-def test_reset_mid_shutdown_finishes_if_the_rail_stays_up(make_sim):
-    # If the GNSS rail stays on through an ESP32 reset, the expander keeps its
-    # hold latch, and the rebooted firmware finds the switch off and finishes.
-    sim = make_sim(rail_default_on=True)
+def test_a_reset_mid_shutdown_still_finishes_it(make_sim):
+    # The expander runs from the Heltec's always-on 3.3 V, so it keeps its hold
+    # latch through an ESP32 reset, and the rebooted firmware finds the switch
+    # off and finishes. (Carrier rev B fed it from a rail that a reset drops:
+    # the power went mid-shutdown and the next boot was "unclean".)
+    sim = make_sim()
     boot(sim)
     sim.wait_for(r"gw: POWER start running")
     sim.board.test.flags = sim.board.test.CRASH_IN_SHUTDOWN
@@ -99,29 +121,11 @@ def test_reset_mid_shutdown_finishes_if_the_rail_stays_up(make_sim):
     boot(sim, n=3, poweroff="clean", since=mark)
 
 
-def test_reset_mid_shutdown_cuts_power_if_the_rail_drops(make_sim):
-    # The pessimistic case: the rail's control pin floats off during reset, so
-    # the expander loses power, the hold goes, and so does the Heltec. The
-    # shutdown never finishes; the next boot has to report it.
-    sim = make_sim(rail_default_on=False)
-    boot(sim)
-    sim.wait_for(r"gw: POWER start running")
-    ev = len(sim.events)
-    sim.board.test.flags = sim.board.test.CRASH_IN_SHUTDOWN
-    sim.set(switch_on=False)
-    sim.wait_for(r"gw: TEST crashing in shutdown")
-    sim.wait_event("power off", since=ev)
-    assert not any("BOOT n=2" in l for _, l in sim.lines)
-    mark = sim.mark()
-    sim.set(switch_on=True)
-    boot(sim, n=2, poweroff="unclean", since=mark)
-
-
 @pytest.mark.xfail(strict=True, reason="Espressif QEMU 9.2.2 (2026-04-17) doesn't emulate the timer-group "
                    "watchdog the task watchdog runs on: 32 s of hang, no interrupt, no reset. "
                    "If this starts passing, QEMU gained it: drop the mark.")
 def test_task_watchdog_catches_a_hung_shutdown(make_sim):
-    sim = make_sim(rail_default_on=True)
+    sim = make_sim()
     boot(sim)
     sim.wait_for(r"gw: POWER start running")
     sim.board.test.flags = sim.board.test.HANG_IN_SHUTDOWN
@@ -174,6 +178,70 @@ def test_battery_light_follows_charging_and_low_battery(make_sim):
     sim.wait_for(r"chg=invalid", since=mark)
     time.sleep(0.2)
     assert sim.board.lit()[3]
+
+
+def asleep(sim, since=0):
+    """Everything that can be off is off, and only SW2 keeps the power on."""
+    sim.wait_event("esp sleep 600", since=since)
+    with sim.lock:
+        b = sim.board
+        return (not sim.running and b.powered and not b.hold and b.lit() == [False] * 4
+                and not b.card_power and not b.ina.converting and b.radio.mode == SLEEP
+                and b.radio.fe_mode == 0)
+
+
+def test_a_flat_battery_puts_the_box_to_sleep_until_it_has_recovered(make_sim):
+    sim = make_sim()
+    boot(sim)
+    sim.wait_for(r"rns: RNS NODE up", timeout=120)         # radio and network both going
+    ev = len(sim.events)
+    sim.set(vbat=3.15)
+    sim.wait_for(r"gw: LOWBATT under 3\.20 V: closing everything")
+    sim.wait_for(r"gw: NET http stopped")
+    sim.sleep_scale = 1 / 100                              # 6 s asleep: time to look at it
+    assert asleep(sim, since=ev)
+    sim.sleep_scale = 1 / 600
+    # The load is gone and the cell springs back, but it isn't charged: the box
+    # looks, goes back to sleep, and writes nothing to flash.
+    sim.set(vbat=3.35)
+    mark, ev = sim.mark(), len(sim.events)
+    sim.wait_for(r"gw: LOWBATT vbus=3\.35\d: asleep for 600 s", since=mark)
+    sim.wait_event("esp sleep 600", since=ev)
+    saved = sim.flash.read_bytes()
+    mark, ev = sim.mark(), len(sim.events)
+    sim.wait_for(r"gw: LOWBATT vbus=3\.35\d: asleep for 600 s", since=mark)
+    sim.wait_event("esp sleep 600", since=ev)
+    assert sim.flash.read_bytes() == saved
+    assert not any("BOOT n=2" in l for _, l in sim.lines)
+    mark = sim.mark()
+    sim.set(vbat=3.60, stat1_high=False)                   # the sun came out
+    boot(sim, n=2, poweroff="low-battery", since=mark)
+    sim.wait_for(r"gw: POWER start running \(ok\)", since=mark)
+    assert sim.board.hold
+
+
+def test_the_switch_works_on_a_box_asleep_with_a_flat_battery(make_sim):
+    sim = make_sim(vbat=3.10)
+    sim.sleep_scale = 1 / 20                               # 30 s: it won't wake by itself here
+    assert asleep(sim)                                     # too flat to start at all
+    assert not any("BOOT n=" in l for _, l in sim.lines)
+    ev = len(sim.events)
+    sim.set(switch_on=False)
+    sim.wait_event("power off", since=ev, timeout=2)       # nobody awake to do it: the switch does
+    mark, ev = sim.mark(), len(sim.events)
+    sim.set(switch_on=True)
+    sim.wait_for(r"gw: LOWBATT vbus=3\.10\d: asleep", since=mark)
+    assert asleep(sim, since=ev)
+
+
+def test_usb_keeps_a_box_with_a_flat_battery_running(make_sim):
+    sim = make_sim(vbat=3.10, current_a=-0.4, usb=True)    # the Heltec's charger feeds the cell
+    boot(sim)
+    mark = sim.mark()
+    for _ in range(6):
+        sim.wait_for(r"gw: TEL vbus=3\.10\d i=-0\.4", since=mark)
+        mark = sim.mark()
+    assert sim.running and not any("LOWBATT" in l for _, l in sim.lines)
 
 
 def test_status_page_over_emulated_ethernet(make_sim):

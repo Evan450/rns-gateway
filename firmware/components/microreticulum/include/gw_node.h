@@ -19,6 +19,8 @@ extern "C" {
 typedef bool (*gw_booth_send_fn)(int client, const uint8_t *data, size_t len);
 
 typedef struct {
+    const uint8_t *identity_key;   // the transport identity: 64 bytes, as Python RNS stores one
+    const char *identity_note;     // for the log: "new", "stored" or "temporary"
     gw_booth_send_fn booth_send;
     void (*activity)(void);        // someone used the box (lights, WiFi optimizer); may be NULL
     const char *uplink_host;       // a Reticulum TCP server to join, or NULL/"" for none
@@ -50,8 +52,6 @@ typedef struct {
 } gw_node_stats_t;
 
 // Runs the node; never returns. Call from a task with at least 16 KB of stack.
-// The transport identity is loaded from NVS (namespace "rns"), or made once
-// and saved there.
 void gw_node_run(const gw_node_config_t *cfg);
 
 // Safe from any task. client is any int unique among open connections (the

@@ -45,7 +45,7 @@ What holds the cell is a printed **cradle** ([enclosure/cradle.scad](enclosure/c
 
 Pegs moulded onto the cradle's underside would need the whole plate supported to print, which is why the pins are separate: everything prints flat with no supports, and the file lays out a spare pin.
 
-**Parts.** One 18650 with welded tabs of **pure nickel**, 5–6 mm wide, 0.15–0.2 mm thick, and at least 22 mm long at each end, running straight out along the axis. Each tab has to drop about 12 mm down the cell's end and then run about 7 mm out to its pad. Pure nickel takes solder with ordinary flux, and nickel-plated steel strip barely does, so ask which it is. An **unprotected** cell is the right one, because the carrier has its own protector (U3). A protected cell is a few millimetres longer and is also fine for the cradle, but it gains nothing.
+**Parts.** One 18650 with welded tabs of **pure nickel**, 5–6 mm wide, 0.15–0.2 mm thick, and at least 22 mm long at each end, running straight out along the axis. Each tab has to drop about 12 mm down the cell's end and then run about 7 mm out to its pad. Pure nickel takes solder with ordinary flux, and nickel-plated steel strip barely does, so ask which it is. An **unprotected** cell is the right one, because the carrier has its own protector (U2). A protected cell is a few millimetres longer and is also fine for the cradle, but it gains nothing.
 
 **Steps** (bench work, before the box goes anywhere):
 

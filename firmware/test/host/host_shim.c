@@ -8,6 +8,7 @@
 #include "gw_dns.h"
 #include "gw_ina228.h"
 #include "gw_lights.h"
+#include "gw_lowbatt.h"
 #include "gw_power.h"
 #include <string.h>
 
@@ -54,6 +55,7 @@ EXPORT int host_power_state(void) { return power.state; }
 EXPORT uint32_t host_power_restores(void) { return power.hold_restores; }
 EXPORT int host_power_set_outputs(int mask, int value) { return gw_power_set_outputs(&power, (uint8_t)mask, (uint8_t)value); }
 EXPORT int host_power_release_outputs(int mask) { return gw_power_release_outputs(&power, (uint8_t)mask); }
+EXPORT int host_power_let_go(void) { return gw_power_let_go(&power); }
 EXPORT int host_power_read_inputs(void)   // the pins, or a negative error
 {
     uint8_t in;
@@ -77,6 +79,13 @@ EXPORT uint32_t host_button_presses(void) { return button.presses; }
 
 EXPORT int host_ina_start(float r_shunt, float max_a) { return gw_ina228_start(&ina, &bus, r_shunt, max_a); }
 EXPORT int host_ina_shunt_cal(void) { return ina.shunt_cal; }
+EXPORT int host_ina_fresh(void)   // 1 yes, 0 not yet, or a negative error
+{
+    bool yes;
+    int err = gw_ina228_fresh(&ina, &yes);
+    return err ? err : yes;
+}
+EXPORT int host_ina_shutdown(void) { return gw_ina228_shutdown(&ina); }
 EXPORT int host_ina_read(float out[7])
 {
     gw_ina228_reading_t r;
@@ -87,6 +96,11 @@ EXPORT int host_ina_read(float out[7])
     }
     return err;
 }
+
+static gw_lowbatt_t guard;
+EXPORT void host_lowbatt_reset(void) { guard = (gw_lowbatt_t){0}; }
+EXPORT int host_lowbatt_feed(int have, float v, float i) { return gw_lowbatt_feed(&guard, have, v, i); }
+EXPORT int host_lowbatt_may_start(int have, float v, float i, int was_flat) { return gw_lowbatt_may_start(have, v, i, was_flat); }
 
 EXPORT int host_charge_decode(int stat1_high, int stat2_high) { return gw_charge_decode(stat1_high, stat2_high); }
 EXPORT int host_battery_light(int charge, int have_vbat, float vbat) { return gw_battery_light((gw_charge_t)charge, have_vbat, vbat); }
@@ -160,6 +174,7 @@ EXPORT int host_lora_start(py_spi_t spi, py_ctl_t ctl, uint32_t freq, uint32_t b
     return gw_lora_start(&lora, &hbus, &c, seed, now);
 }
 EXPORT void host_lora_stop(void) { gw_lora_stop(&lora); }
+EXPORT int host_lora_park(void) { return gw_lora_park(&hbus); }   // after host_lora_start
 EXPORT int host_lora_send(const uint8_t *p, size_t n) { return gw_lora_send(&lora, p, n); }
 EXPORT size_t host_lora_poll(uint32_t now, uint8_t *out) { return gw_lora_poll(&lora, now, out); }
 EXPORT void host_lora_stats(gw_lora_stats_t *s) { *s = lora.stats; }

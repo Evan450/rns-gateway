@@ -9,7 +9,8 @@
 #include <stdbool.h>
 #include "gw_lights.h"
 
-#define GW_BATTERY_LOW_V 3.40f   // under load; slow-blink the Battery light below this
+#define GW_BATTERY_LOW_V 3.40f   // under load; slow-blink the Battery light below this.
+                                 // At 3.20 V the box stops: gw_lowbatt.h
 
 typedef enum {
     GW_CHG_IDLE = 0,    // both high: night, no panel, or a fault (cold/hot lockout included)

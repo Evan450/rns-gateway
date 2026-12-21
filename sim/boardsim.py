@@ -12,6 +12,10 @@ QEMU is killed on the spot, mid-instruction, like pulling the battery, and
 every chip on the board resets. Turning the switch on starts QEMU again on
 the same flash file, so whatever the firmware saved (or failed to) survives.
 
+Deep sleep stops QEMU too, but the board keeps its power and its state, and
+the firmware boots again when its time is up: sleep_scale of a real second for
+each second it asked for.
+
     python boardsim.py            # boot it and print the console; Ctrl+C to stop
 """
 from __future__ import annotations
@@ -72,6 +76,8 @@ class Sim:
         self.proc: subprocess.Popen | None = None
         self.qemu_extra: list[str] = os.environ.get("GW_QEMU_EXTRA", "").split()
         self.auto_power = True    # follow the board's power, starting and killing QEMU
+        self.sleep_scale = 1 / 300   # the 10 minutes between looks at a flat battery take 2 s
+        self.wake_at: float | None = None   # when the sleeping ESP32 boots again; None if awake
         self._stop = False
         self._console = self._listen()
         self._tunnel = self._listen()
@@ -143,8 +149,8 @@ class Sim:
                     reply = f"E {type(e).__name__}"
                 self.tunnel_log.append(f"{line} -> {reply}")
                 reply = f"{seq} {reply}"
-                if not self._check_power():
-                    return   # the request cut the power: QEMU is gone, no reply
+                if not self._check_power() or self.wake_at is not None:
+                    return   # the request cut the power or put it to sleep: QEMU is gone, no reply
             try:
                 conn.sendall(reply.encode() + b"\n")
             except OSError:
@@ -157,7 +163,7 @@ class Sim:
             return "N"
         if parts[0] == "H":
             # A boot, from power-on or a reset: the GPIOs are inputs again until
-            # the firmware drives them, so the rail goes to its undriven level.
+            # the firmware drives them.
             b.esp_reset()
             self._event("esp boot")
             return "A gwsim 1"
@@ -182,15 +188,21 @@ class Sim:
                 b.log.append((b.now(), f"rf {('off', 'rx', 'tx')[b.radio.fe_mode]}"))
                 return "A"
             return "N"
-        if parts[0] == "G" and len(parts) == 3:
-            on = parts[2] == "1"
-            if parts[1] == "RAIL":
-                b.set_rail(on)
-                return "A"
-            return "N"
+        if parts[0] == "Z" and len(parts) == 2:
+            self._sleep(int(parts[1]))
+            return "asleep"
         return "N"
 
     # --- power ------------------------------------------------------------------
+
+    def _sleep(self, seconds: int) -> None:
+        """The ESP32 went into deep sleep. Caller holds the lock."""
+        self.proc.kill()
+        self.proc.wait()
+        self.proc = None
+        self.board.esp_reset()   # its pins float; everything else stays as it was
+        self.wake_at = time.monotonic() + seconds * self.sleep_scale
+        self._event(f"esp sleep {seconds}")
 
     def _launch(self) -> None:
         # -no-reboot: QEMU's warm reset leaves peripherals and interrupt routing
@@ -211,9 +223,11 @@ class Sim:
                "-serial", f"tcp:127.0.0.1:{self._tunnel.getsockname()[1]}",
                *self.qemu_extra]
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        self.board.power_up()
         self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=self._qemu_log,
                                      stderr=self._qemu_log, creationflags=flags)
-        self._event("power on")
+        self._event("power on" if self.wake_at is None else "esp wake")
+        self.wake_at = None
         for srv, h in ((self._console, self._console_reader), (self._tunnel, self._tunnel_server)):
             threading.Thread(target=self._accept, args=(srv, h, self.proc), daemon=True).start()
 
@@ -222,12 +236,13 @@ class Sim:
             self.proc.kill()
             self.proc.wait()
         self.proc = None
+        self.wake_at = None
         self.board.power_loss()
         self._event(why)
 
     def _check_power(self) -> bool:
         """Kill QEMU if nothing powers the Heltec any more. Caller holds the lock."""
-        if self.proc and self.auto_power and not self.board.powered:
+        if (self.proc or self.wake_at is not None) and self.auto_power and not self.board.powered:
             self._kill("power off")
             return False
         return True
@@ -240,7 +255,8 @@ class Sim:
                     self._event("esp reset" if code == 0 else f"qemu exited {code}")
                     self.proc = None
                 self._check_power()
-                if not self.proc and self.auto_power and self.board.powered:
+                asleep = self.wake_at is not None and time.monotonic() < self.wake_at
+                if not self.proc and self.auto_power and self.board.powered and not asleep:
                     self._launch()
             time.sleep(0.02)
 

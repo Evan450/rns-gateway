@@ -34,7 +34,7 @@ part = "assembly";
 $fn = 64;
 
 // ---- contents (mm) -------------------------------------------------------------
-board   = [106, 47, 1.6];     // carrier rev B, from carrier.kicad_pcb (rev A: 90 wide, no card socket)
+board   = [106, 47, 1.6];     // carrier rev B and C, from carrier.kicad_pcb (rev A: 90 wide, no card socket)
 standoff = 4.0;               // floor to carrier underside: clears the WAGO's pins and the holder's pegs
 cell_top = 21.5;              // VERIFY: Keystone 1042 + 18650, top of cell above the board's top face
 parts_top = 4.2;              // tallest part besides the cell (inductor L1), from the STEP export

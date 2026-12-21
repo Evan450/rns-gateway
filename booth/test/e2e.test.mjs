@@ -46,16 +46,21 @@ function startMesh(reply, port) {
       const hit = events.find(pred);
       if (hit) return Promise.resolve(hit);
       return new Promise((resolve, reject) => {
-        const w = { pred, resolve };
+        const w = { pred, resolve: (ev) => { clearTimeout(timer); resolve(ev); } };
         watchers.push(w);
-        setTimeout(() => reject(new Error(`timed out waiting for ${what}; peer said: ${JSON.stringify(events)}`)), ms);
+        const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}; peer said: ${JSON.stringify(events)}`)), ms);
       });
     },
     stop() { proc.stdin.end(); setTimeout(() => proc.kill(), 3000).unref(); },
   };
 }
 
-const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timed out: " + what)), ms))]);
+// A timer left running keeps Node alive after the last test, for up to its full length.
+const within = (p, ms, what) => {
+  let timer;
+  const late = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out: " + what)), ms); });
+  return Promise.race([p, late]).finally(() => clearTimeout(timer));
+};
 const nextMessage = (client, pred) => new Promise((resolve) => {
   const f = (e) => { if (pred(e.detail)) { client.removeEventListener("message", f); resolve(e.detail); } };
   client.addEventListener("message", f);
@@ -63,13 +68,16 @@ const nextMessage = (client, pred) => new Promise((resolve) => {
 
 async function exchange(reply, port, backend) {
   await C.init(backend);
-  const mesh = startMesh(reply, port);
+  // Mine our stamp before the mesh starts, so the visitor walks up the moment
+  // it's ready. Mined afterwards, the random time it takes hid a race: the
+  // peer has a stamp to mine too, and called itself ready before it had.
   const client = new BoothClient(await Identity.generate(), { displayName: "Booth Tester" });
+  const t0 = Date.now();
+  await client.prepareStamp();
+  const stampSeconds = (Date.now() - t0) / 1000;
+  const mesh = startMesh(reply, port);
   try {
-    const ready = await mesh.waitFor((e) => e.event === "READY", 60000, "the mesh to start");
-    const t0 = Date.now();
-    await client.prepareStamp();
-    const stampSeconds = (Date.now() - t0) / 1000;
+    const ready = await mesh.waitFor((e) => e.event === "READY", 120000, "the mesh to start and the peer to announce");
     await within(client.connect(`ws://${HOST}:${port}/ws`), 10000, "connecting");
     await client.announce();
     // As the page does: give the announce a head start on the first message,

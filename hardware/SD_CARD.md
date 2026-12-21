@@ -4,7 +4,7 @@ The user suggested an optional microSD slot on 2026-12-09 and asked to keep it o
 
 ## First, what the box already has
 
-The pick, the Heltec V4.3 R8, has 16 MB of flash. The firmware's partition table (`firmware/partitions.csv`) gives the program 4 MB (it uses about 1.4 MB) and settings a few KB. **About 12 MB is unused.** Even with a second 4 MB program slot for over-the-air updates, about 8 MB would still be free for a crash-safe file system (littlefs).
+The pick, the Heltec V4.3 (R2), has 16 MB of flash. The firmware's partition table (`firmware/partitions.csv`) gives the program 4 MB (it uses about 1.4 MB) and settings a few KB. **About 12 MB is unused.** Even with a second 4 MB program slot for over-the-air updates, about 8 MB would still be free for a crash-safe file system (littlefs).
 
 That changes what a card is *for*. LXMF messages are small: one fits in a single packet up to about 300 bytes, and a long one is a few KB. Ten megabytes holds thousands of them. So a card's real value isn't a bigger message queue. It's **bulk content and things an operator can swap by hand**, which flash can't do.
 
@@ -62,7 +62,7 @@ The user's worry is the right one: a card in a box on a pole can be stolen. Ther
   - The ESP32-S3 routes its SD controller to any pins, which is what makes the second option work.
 - **Power.** A card idles at anywhere from a few hundred µA to a few mA depending on the brand, and draws tens of mA writing. On solar, put it behind a load switch and power it only when it's in use. Measure the actual card before believing any figure.
 - **Cold and wear.** It has to be an industrial or high-endurance card rated for the site's winter (−25 °C or −40 °C). Consumer cards are rated 0–70 °C.
-- **Power loss.** FAT, the usual card format, isn't crash-safe. The interior switch's clean shutdown covers planned power-offs, and the low-battery shutdown covers a dying battery. For anything still exposed, use littlefs on the card (esp_littlefs has an SD option, VERIFY), or only append and never rewrite.
+- **Power loss.** FAT, the usual card format, isn't crash-safe. The interior switch's clean shutdown covers planned power-offs, and the low-battery stop (`gw_lowbatt.h`) unmounts the card before a dying battery cuts the power. For anything still exposed, use littlefs on the card (esp_littlefs has an SD option, VERIFY), or only append and never rewrite.
 
 ## Where this leaves it
 

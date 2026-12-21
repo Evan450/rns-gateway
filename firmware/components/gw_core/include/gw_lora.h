@@ -103,6 +103,8 @@ uint32_t gw_lora_airtime_ms(const gw_lora_cfg_t *c, uint16_t preamble, size_t le
 // SX1262 should (the radio then stays off).
 int gw_lora_start(gw_lora_t *m, const gw_radio_bus_t *bus, const gw_lora_cfg_t *cfg, uint32_t seed, uint32_t now_ms);
 void gw_lora_stop(gw_lora_t *m);   // radio to sleep, front end off
+// The same for a radio nothing has started, whatever state a reset left it in.
+int gw_lora_park(const gw_radio_bus_t *bus);
 // Visit p's channel every so often (after gw_lora_start), recording what's
 // heard in mt. The first visit starts within a minute, so a fresh box soon
 // has something to show.

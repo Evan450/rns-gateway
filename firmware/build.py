@@ -94,6 +94,11 @@ def main() -> int:
     src = spaceless(HERE)
     if "--clean" in args:
         shutil.rmtree(HERE / build_dir, ignore_errors=True)
+    # ESP-IDF reads the defaults only when it first writes sdkconfig, so a
+    # change to them would do nothing in a folder that has been built before
+    made = HERE / build_dir / "sdkconfig"
+    if made.exists() and any((HERE / d).stat().st_mtime > made.stat().st_mtime for d in defaults.split(";")):
+        made.unlink()
     cmd = [py, str(IDF / "tools" / "idf.py"), "-C", str(src), "-B", str(src / build_dir),
            f"-DSDKCONFIG={src / build_dir / 'sdkconfig'}", f"-DSDKCONFIG_DEFAULTS={defaults}",
            "set-target", "esp32s3"] if not (HERE / build_dir / "sdkconfig").exists() else None

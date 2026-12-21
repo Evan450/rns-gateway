@@ -7,7 +7,7 @@ import random
 import pytest
 
 import corelib
-from radio import Air, RNodePeer, SX1262
+from radio import RX, SLEEP, Air, RNodePeer, SX1262
 
 FREQ = 915_000_000
 
@@ -179,6 +179,15 @@ def test_no_chip_means_no_radio(lora):
     r = lora(chip=False)
     assert r.rc != 0 and r.lib.host_lora_state() == 0
     assert not r.send(b"x")
+
+
+def test_parking_puts_a_listening_radio_to_sleep(lora):
+    # The low-battery sleep starts from a fresh boot, with the chip still
+    # listening from before the restart: about 5 mA, for as long as it's flat.
+    r = lora()
+    assert r.chip.mode == RX and r.chip.fe_mode == 1
+    assert r.lib.host_lora_park() == 0
+    assert r.chip.mode == SLEEP and r.chip.fe_mode == 0 and r.chip.errors == []
 
 
 def test_a_small_packet_goes_out_as_one_rnode_frame(lora):

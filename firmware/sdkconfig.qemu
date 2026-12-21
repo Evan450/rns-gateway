@@ -2,6 +2,8 @@
 CONFIG_GW_SIM=y
 CONFIG_GW_TEST_HOOKS=y
 CONFIG_ETH_USE_OPENETH=y
+# No PSRAM here, so the emulator tests also show that the chip's own RAM is enough.
+CONFIG_SPIRAM=n
 CONFIG_GW_TELEMETRY_MS=1000
 # LoRa runs against the SX1262 model in sim/radio.py, through the board tunnel.
 # SF7 at 250 kHz keeps a full frame near 0.2 s so the emulator tests stay quick;

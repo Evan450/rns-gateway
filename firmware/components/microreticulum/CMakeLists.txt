@@ -26,7 +26,7 @@ idf_component_register(
         "${TP}/DebugLog"
         "${TP}/microStore/include"
         "${TP}/ArduinoJson/src"
-    REQUIRES gw_core nvs_flash esp_hw_support esp_timer lwip bootloader_support
+    REQUIRES gw_core nvs_flash esp_hw_support esp_timer lwip
 )
 
 # Crypto picks its entropy source by platform macro. Our patch

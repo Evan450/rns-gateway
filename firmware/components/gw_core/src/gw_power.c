@@ -101,6 +101,16 @@ int gw_power_read_inputs(gw_power_t *p, uint8_t *in)
     return err ? fail(p, err) : GW_OK;
 }
 
+int gw_power_let_go(gw_power_t *p)
+{
+    L(p);
+    p->out &= (uint8_t)~GW_PWR_HOLD;
+    int err = ioexp_write(p->bus, GW_PWR_ADDR, IOEXP_REG_OUTPUT, p->out);
+    if (err) p->out |= GW_PWR_HOLD;   // still holding
+    U(p);
+    return err ? fail(p, err) : GW_OK;
+}
+
 static void begin_shutdown(gw_power_t *p, uint32_t now_ms)
 {
     p->state = GW_PWR_SHUTTING_DOWN;
@@ -182,15 +192,7 @@ gw_power_event_t gw_power_poll(gw_power_t *p, uint32_t now_ms)
             p->safe = p->prepare ? p->prepare(p->ctx, elapsed) : true;
         if (!p->safe && elapsed < p->prepare_timeout_ms)
             return ev;
-        L(p);
-        p->out &= (uint8_t)~GW_PWR_HOLD;
-        int err = ioexp_write(p->bus, GW_PWR_ADDR, IOEXP_REG_OUTPUT, p->out);
-        if (err) p->out |= GW_PWR_HOLD;   // still holding: the next poll tries again
-        U(p);
-        if (err) {
-            fail(p, err);   // try again on the next poll
-            return ev;
-        }
+        if (gw_power_let_go(p)) return ev;   // try again on the next poll
         p->state = GW_PWR_RELEASED;
         p->on_reads = 0;
         return GW_PWR_EV_RELEASED;

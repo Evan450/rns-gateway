@@ -10,9 +10,9 @@
 //
 // The expander's output latch survives an ESP32 reset, so a watchdog reboot in
 // the middle of a shutdown comes back up still powered, sees the switch off,
-// and finishes the job. It is powered from the Heltec's switched 3.3 V rail
-// (the GNSS rail): never switch that rail off while running, or the hold goes
-// with it.
+// and finishes the job. That works because the expander runs from the GNSS
+// port's always-on 3.3 V (pin 6). Until carrier rev C it was on pin 7, which
+// the Heltec switches off whenever the ESP32 resets, and the hold went with it.
 //
 // Carrier rev B put the charger's charge-off and status lines and the microSD
 // card's power and detect on the same chip (rev A had a 4-bit PCA9536 with the
@@ -83,6 +83,11 @@ gw_power_event_t gw_power_start(gw_power_t *p, uint32_t now_ms);
 
 // Call about every 200 ms.
 gw_power_event_t gw_power_poll(gw_power_t *p, uint32_t now_ms);
+
+// Drop the hold without a shutdown, for a box about to sleep with nothing open:
+// SW2 keeps it powered, and switching it off then cuts the power at once, with
+// nobody awake to do it. The next boot takes the hold again.
+int gw_power_let_go(gw_power_t *p);
 
 // Give the module a lock when more than one task uses the chip (call before start).
 void gw_power_set_lock(gw_power_t *p, void (*lock)(void *), void (*unlock)(void *), void *ctx);

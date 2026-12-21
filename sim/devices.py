@@ -12,8 +12,8 @@ defaults included, so the firmware's real drivers run against it unchanged:
   0x7F (test)   exists only here: lets a test ask the firmware to misbehave
 
 Board ties them together the way the hardware does: whether the Heltec has
-power (switch on, or the hold, or USB), the switched 3.3 V rail that powers
-all three chips, the charger's status pins, a battery and the microSD socket.
+power (switch on, or the hold, or USB), its 3.3 V that powers all three chips,
+the charger's status pins, a battery and the microSD socket.
 """
 from __future__ import annotations
 
@@ -79,9 +79,16 @@ class IoExpander(I2CDevice):
 class INA228(I2CDevice):
     """INA228, from TI SLYS021A. The current, power and charge results depend
     on the SHUNT_CAL the firmware wrote, exactly as on the chip, so a wrong
-    calibration shows up as wrong numbers rather than being papered over."""
+    calibration shows up as wrong numbers rather than being papered over.
+
+    It converts at the pace ADC_CONFIG asks for. Until the first set of readings
+    after a start is done, VSHUNT, VBUS, CURRENT, POWER and DIETEMP keep what
+    they had, and CNVRF in DIAG_ALRT stays 0. It powers up converting, one set
+    every 3 ms. MODE 0 stops it."""
 
     R_SHUNT = 0.1   # R17 on the carrier
+    CT_US = (50, 84, 150, 280, 540, 1052, 2074, 4120)
+    AVG = (1, 4, 16, 64, 128, 256, 512, 1024)
 
     def __init__(self, board: "Board"):
         self.board = board
@@ -95,6 +102,21 @@ class INA228(I2CDevice):
         self.energy_j = 0.0
         self.charge_c = 0.0
         self.last_t = self.board.now()
+        self.shown = (0.0, 0.0, 0.0)      # volts, amps, die temperature in the result registers
+        self.started = self.last_t        # when ADC_CONFIG was last written
+        self.sets_seen = 0                # sets of readings CNVRF has already reported
+
+    @property
+    def converting(self) -> bool:
+        return self.regs16[0x01] >> 12 != 0
+
+    def sets_done(self) -> int:
+        """Whole sets of readings finished since ADC_CONFIG was written."""
+        cfg = self.regs16[0x01]
+        cts = [self.CT_US[cfg >> sh & 7] for bit, sh in ((0x1000, 9), (0x2000, 6), (0x4000, 3)) if cfg & bit]
+        if not cts:
+            return 0
+        return int((self.board.now() - self.started) / (sum(cts) * self.AVG[cfg & 7] * 1e-6))
 
     def current_lsb(self) -> float:
         cal = self.regs16[0x02] & 0x7FFF
@@ -104,8 +126,10 @@ class INA228(I2CDevice):
 
     def accumulate(self) -> None:
         t = self.board.now()
-        dt = t - self.last_t
+        dt = t - self.last_t if self.converting else 0.0
         self.last_t = t
+        if self.sets_done():
+            self.shown = (self.board.vbat, self.board.current_a, self.board.die_c)
         self.energy_j += abs(self.board.vbat * self.board.current_a) * dt
         self.charge_c += self.board.current_a * dt
 
@@ -115,19 +139,23 @@ class INA228(I2CDevice):
 
     def read_reg(self, reg: int) -> bytes:
         self.accumulate()
-        b, lsb = self.board, self.current_lsb()
+        (vbat, current_a, die_c), lsb = self.shown, self.current_lsb()
         if reg == 0x04:
             per = 78.125e-9 if self.regs16[0x00] & 0x10 else 312.5e-9
-            return self._bytes(round(b.current_a * self.R_SHUNT / per) << 4, 3)
+            return self._bytes(round(current_a * self.R_SHUNT / per) << 4, 3)
         if reg == 0x05:
-            return self._bytes(round(b.vbat / 195.3125e-6) << 4, 3)
+            return self._bytes(round(vbat / 195.3125e-6) << 4, 3)
         if reg == 0x06:
-            return self._bytes(round(b.die_c / 7.8125e-3), 2)
+            return self._bytes(round(die_c / 7.8125e-3), 2)
         if reg == 0x07:
-            return self._bytes((round(b.current_a / lsb) if lsb else 0) << 4, 3)
+            return self._bytes((round(current_a / lsb) if lsb else 0) << 4, 3)
         if reg == 0x08:
-            v = round(abs(b.current_a * b.vbat) / (3.2 * lsb)) if lsb else 0
+            v = round(abs(current_a * vbat) / (3.2 * lsb)) if lsb else 0
             return self._bytes(min(v, 0xFFFFFF), 3)
+        if reg == 0x0B:
+            done = self.sets_done()
+            ready, self.sets_seen = done > self.sets_seen, done
+            return self._bytes(self.regs16[0x0B] | (0x0002 if ready else 0), 2)
         if reg == 0x09:
             return self._bytes(round(self.energy_j / (16 * 3.2 * lsb)) if lsb else 0, 5)
         if reg == 0x0A:
@@ -146,6 +174,9 @@ class INA228(I2CDevice):
                     if v & 0x4000:   # RSTACC
                         self.energy_j = self.charge_c = 0.0
                     v &= 0x3FFF
+                if self.ptr == 0x01:
+                    self.accumulate()          # what it had measured up to now
+                    self.started, self.sets_seen = self.board.now(), 0
                 self.regs16[self.ptr] = v
         data = self.read_reg(self.ptr) if rlen else b""
         return (data * ((rlen // max(len(data), 1)) + 1))[:rlen]
@@ -180,17 +211,15 @@ class Board:
     """The carrier, the Heltec's power and the indicator board, as one circuit."""
     switch_on: bool = True      # SW2
     usb: bool = False           # USB powers the Heltec whatever the switch says
-    rail_on: bool = False       # the switched 3.3 V rail (GNSS port pin 7), off at power-up
+    # The Heltec's 3.3 V (GNSS port pin 6), which powers the carrier's chips: up
+    # whenever the Heltec has power, an ESP32 reset included.
+    rail_on: bool = False
     vbat: float = 3.85
     current_a: float = 0.085    # into the Heltec; negative would mean charging through it
     die_c: float = 24.0
     stat1_high: bool = True     # BQ24650 status pins (open drain, pulled up)
     stat2_high: bool = True
     button: bool = False        # booth button held down
-    # What the GNSS rail does while the ESP32 is in reset, when its control pin
-    # is not driven. Unknown until the Heltec V4.3 schematic is checked: off is
-    # the pessimistic guess, and then a reset also resets the expander.
-    rail_default_on: bool = False
     card_in: bool = False       # a microSD card is in the socket
     clock: object = None        # callable returning seconds; time.monotonic if None
     devices: dict = field(default_factory=dict)
@@ -244,21 +273,19 @@ class Board:
         return [self.lights.driven(i) == 0 for i in range(4)]
 
     def power_loss(self) -> None:
-        """The Heltec lost power, so did the switched rail and every chip on it."""
+        """The Heltec lost power, and with it its 3.3 V and every chip on it."""
         self.rail_on = False
         for d in self.devices.values():
             d.reset()
         self.radio.power_off()
         self.radio.fe_mode = 0
 
-    def set_rail(self, on: bool) -> None:
-        if self.rail_on and not on:
-            self.power_loss()
-        self.rail_on = on
+    def power_up(self) -> None:
+        self.rail_on = True
 
     def esp_reset(self) -> None:
-        """The ESP32 rebooted: its GPIOs went back to inputs until the firmware drives them."""
-        self.set_rail(self.rail_default_on)
+        """The ESP32 rebooted: its GPIOs went back to inputs until the firmware
+        drives them. The 3.3 V stays up, so the carrier's chips notice nothing."""
         self.radio.fe_mode = 0   # the front end's control pins float: off
 
     def i2c(self, addr: int, w: bytes, rlen: int) -> bytes | None:

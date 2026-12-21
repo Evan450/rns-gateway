@@ -148,7 +148,7 @@ def test_inputs_carry_the_charger_and_the_card(rig):
 
 
 def test_missing_controller_then_found(rig):
-    rig.board.rail_on = False                      # rail not switched on yet
+    rig.board.rail_on = False                      # the carrier's cable isn't in yet
     rig.power_init(lambda ms: True)
     assert rig.lib.host_power_start(0) == EV_NONE
     assert rig.lib.host_power_state() == NO_CONTROLLER
@@ -261,6 +261,7 @@ def test_ina228_calibration_and_readings(rig):
     assert lib.host_ina_start(0.1, 1.0) == 0
     assert lib.host_ina_shunt_cal() == 2500
     rig.board.vbat, rig.board.current_a, rig.board.die_c = 3.912, 0.0852, 31.5
+    rig.t += 0.21                                  # the first set of readings
     r = read_ina(lib)
     assert r["v"] == pytest.approx(3.912, abs=200e-6)
     assert r["i"] == pytest.approx(0.0852, abs=2e-6)
@@ -285,6 +286,35 @@ def test_ina228_charge_and_energy_accumulate(rig):
     assert r["q"] == pytest.approx(180.0, rel=1e-3)
 
 
+def test_ina228_says_when_its_first_readings_are_in(rig):
+    lib = rig.lib
+    lib.host_ina_start(0.1, 1.0)
+    assert lib.host_ina_fresh() == 0
+    rig.t += 0.19                                  # 64 x 3 x 1052 us = 202 ms
+    assert lib.host_ina_fresh() == 0
+    rig.t += 0.02
+    assert lib.host_ina_fresh() == 1
+    assert read_ina(lib)["v"] == pytest.approx(rig.board.vbat, abs=200e-6)
+    assert lib.host_ina_fresh() == 0               # asking clears it until the next set
+
+
+def test_ina228_started_again_doesnt_pass_off_old_readings(rig):
+    # It keeps its power while the ESP32 sleeps, and its registers with it.
+    lib = rig.lib
+    lib.host_ina_start(0.1, 1.0)
+    rig.board.vbat = 3.1
+    rig.t += 0.3
+    assert read_ina(lib)["v"] == pytest.approx(3.1, abs=200e-6)
+    assert lib.host_ina_shutdown() == 0
+    assert not rig.board.ina.converting
+    rig.t += 600
+    rig.board.vbat = 3.7                           # the sun came out
+    lib.host_ina_start(0.1, 1.0)
+    assert lib.host_ina_fresh() == 0 and read_ina(lib)["v"] == pytest.approx(3.1, abs=200e-6)
+    rig.t += 0.21
+    assert lib.host_ina_fresh() == 1 and read_ina(lib)["v"] == pytest.approx(3.7, abs=200e-6)
+
+
 def test_ina228_refuses_a_chip_that_isnt_one(rig):
     rig.board.ina.regs16[0x3F] = 0x2271            # an INA229-ish die ID
     assert rig.lib.host_ina_start(0.1, 1.0) == BAD
@@ -293,6 +323,70 @@ def test_ina228_refuses_a_chip_that_isnt_one(rig):
 def test_ina228_absent(rig):
     del rig.board.devices[0x40]
     assert rig.lib.host_ina_start(0.1, 1.0) == NACK
+
+
+# --- the low-battery guard --------------------------------------------------------
+
+def feed(lib, *readings):
+    return [bool(lib.host_lowbatt_feed(1, v, i)) for v, i in readings]
+
+
+def test_lowbatt_stops_on_a_flat_cell_not_on_a_dip(rig):
+    lib = rig.lib
+    lib.host_lowbatt_reset()
+    assert feed(lib, (3.19, .1), (3.19, .1)) == [False, False]
+    assert feed(lib, (3.30, .1), (3.10, .5), (3.10, .5)) == [False, False, False]   # a dip starts over
+    assert feed(lib, (3.19, .1)) == [True]
+    lib.host_lowbatt_reset()
+    assert not any(feed(lib, *[(3.21, .1)] * 20))
+
+
+def test_lowbatt_leaves_a_box_on_usb_or_without_a_reading_alone(rig):
+    lib = rig.lib
+    lib.host_lowbatt_reset()
+    assert not any(feed(lib, *[(3.0, -0.4)] * 5))          # the Heltec's USB charger feeds the cell
+    assert not any(feed(lib, *[(3.0, 0.0)] * 5))
+    assert not any(feed(lib, *[(0.1, 0.1)] * 5))           # that isn't a cell
+    assert not any(lib.host_lowbatt_feed(0, 0.0, 0.0) for _ in range(5))
+    assert lib.host_lowbatt_may_start(0, 0.0, 0.0, 1)
+    assert lib.host_lowbatt_may_start(1, 3.0, -0.4, 1)
+
+
+def test_lowbatt_starts_again_only_once_the_cell_has_recovered(rig):
+    lib = rig.lib
+    assert lib.host_lowbatt_may_start(1, 3.25, .05, 0)     # an ordinary boot on a low cell
+    assert not lib.host_lowbatt_may_start(1, 3.15, .05, 0)
+    assert not lib.host_lowbatt_may_start(1, 3.25, .05, 1)   # sprang back when the load went
+    assert not lib.host_lowbatt_may_start(1, 3.49, .05, 1)
+    assert lib.host_lowbatt_may_start(1, 3.51, .05, 1)
+
+
+def test_lowbatt_stops_well_above_where_the_charger_gives_up(rig):
+    # The BQ24650 only trickles 100 mA below VFB = 1.55 V, for 30 minutes (SLUSA75B).
+    import importlib.util
+    import sys
+    from pathlib import Path
+    tools = Path(__file__).resolve().parents[3] / "hardware"
+    sys.path.insert(0, str(tools / "tools"))
+    from spice import value
+    spec = importlib.util.spec_from_file_location("carrier_design", tools / "carrier" / "design.py")
+    mod = sys.modules[spec.name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    r = {p.ref: p.value for p in mod.PARTS if p.ref in ("R8", "R9")}
+    gives_up = 1.55 * (1 + value(r["R8"]) / value(r["R9"]))
+    assert gives_up == pytest.approx(3.03, abs=0.01)
+    lib = rig.lib
+    lib.host_lowbatt_reset()
+    assert feed(lib, *[(gives_up + 0.15, .1)] * 3)[-1]
+
+
+def test_letting_go_of_the_hold_leaves_the_switch_in_charge(rig):
+    rig.power_init(lambda ms: True)
+    rig.lib.host_power_start(0)
+    assert rig.lib.host_power_let_go() == 0
+    assert not rig.board.hold and rig.board.powered
+    rig.board.switch_on = False                    # nobody awake to shut down
+    assert not rig.board.powered
 
 
 # --- charger status and the Battery light ----------------------------------------

@@ -1,10 +1,18 @@
-# Heltec WiFi LoRa 32 V4.3. Flash size from the Heltec V4 spec sheet: VERIFY on the board.
+# Heltec WiFi LoRa 32 V4.3 with the ESP32-S3R2 (hardware/README.md says why not the
+# R8). Flash size from the Heltec V4 spec sheet: VERIFY on the board.
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 # A 4 MB app slot, nvs where it always was (partitions.csv)
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# The R2's 2 MB of PSRAM: malloc() puts blocks over 16 KB there, and anything
+# smaller once the chip's own RAM is full. A board without it, or with the R8's
+# other kind, still boots and just has less memory. VERIFY on the board.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_QUAD=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 
 # A task that stops checking in is a bug: panic and reboot rather than sit
 # there holding the power on. The power task is subscribed.

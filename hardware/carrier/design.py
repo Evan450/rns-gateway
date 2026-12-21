@@ -122,8 +122,8 @@ PARTS: list[Part] = [
     Part("TH1", "Device:Thermistor_NTC", "10k B3380", R0603, [("1", "TS"), ("2", "GND")],
          note="Battery thermistor, placed under the cell with a thermal pad so it reads the "
               "cell, not the air.", mpn="Murata NCP18XH103F03RB"),
-    R("R12", "10k", "STAT1", "3V3_SW", "STAT1 pull-up (open drain), read through U4's P3."),
-    R("R13", "10k", "STAT2", "3V3_SW", "STAT2 pull-up."),
+    R("R12", "10k", "STAT1", "3V3", "STAT1 pull-up (open drain), read through U4's P3."),
+    R("R13", "10k", "STAT2", "3V3", "STAT2 pull-up."),
 
     # --- battery and its protection -----------------------------------------
     Part("BT1", "Device:Battery_Cell", "18650", "Battery:BatteryHolder_Keystone_1042_1x18650",
@@ -156,24 +156,35 @@ PARTS: list[Part] = [
     # pulling the battery can. If the firmware hangs, the ESP32's own hardware
     # watchdog reboots it with HOLD still latched in U4; the rebooted firmware
     # sees the switch off and finishes the shutdown.
+    #
+    # Rev C: R20-R22 were 1M, 100k and 1M. With the box off, Q6's gate is held
+    # only by R20 and R22 while D4 leaks backwards through R21 into the dead
+    # 3.3 V supply, and Schottky leakage grows about 100x from 25 C to 100 C. At
+    # the datasheets' maxima the gate had 1.0 V of drive at 25 C, and Q6 may
+    # conduct from 0.5 V: a box switched off in the sun could turn itself back
+    # on. Now R21 limits the leak and R20/R22 swamp what's left (0.34 V at 60 C).
+    # tools/test_power_switch.py simulates all of this from the values below.
     Part("SW2", "Switch:SW_SPDT", "Power", "Button_Switch_SMD:SW_SPDT_CK_JS102011SAQN",
          [("1", "PWR_SWn"), ("2", "GND")],
          note="Interior power switch, reached with the lid open. Pin 2 is the common: on "
               "grounds PWR_SWn, off leaves it pulled up to the cell. The third pin is unused.",
          mpn="C&K JS102011SAQN", verify="LCSC stock number; which slide position is on, for the silkscreen."),
-    R("R20", "1M", "PWR_SWn", "VBAT", "Holds PWR_SWn at the cell when SW2 is off. 4 uA when on."),
+    R("R20", "47k", "PWR_SWn", "VBAT", "Holds PWR_SWn at the cell when SW2 is off, against D4's "
+      "leakage. 90 uA when on, nothing when off."),
     Part("D4", "Diode:BAT54C", "BAT54C", SOT23,
          [("1", "Q6_G"), ("2", "PWR_SENSE"), ("3", "PWR_SWn")],
          note="Common cathode on PWR_SWn. Anode 1: SW2 on pulls Q6's gate down. Anode 2: U4 reads "
               "the switch without ever seeing the cell's voltage, and nothing back-powers U4 "
               "while the Heltec is off.", mpn="BAT54C"),
-    R("R21", "100k", "PWR_SENSE", "3V3_SW", "PWR_SENSE pull-up: reads 1 when SW2 is off."),
+    R("R21", "470k", "PWR_SENSE", "3V3", "PWR_SENSE pull-up: reads 1 when SW2 is off. High "
+      "enough to limit what D4 can leak into a dead 3.3 V supply, low enough for U4's 1 uA input."),
     Part("Q6", "Transistor_FET:AO3401A", "AO3401A", SOT23,
          [("G", "Q6_G"), ("S", "VBAT"), ("D", "VSW")],
          note="P-FET in the Heltec's supply: about 70 mohm at -2.5 V gate drive, so 35 mV at 0.5 A "
               "even from a nearly flat cell. Its body diode still lets the Heltec's own USB charger "
               "reach the cell, as before.", mpn="AO3401A"),
-    R("R22", "1M", "Q6_G", "VBAT", "Holds Q6 off unless SW2 or Q7 pulls its gate down."),
+    R("R22", "47k", "Q6_G", "VBAT", "Holds Q6 off unless SW2 or Q7 pulls its gate down, against "
+      "Q7's leakage (5 uA max at 55 C). 90 uA when on, nothing when off."),
     Part("Q7", "Transistor_FET:AO3400A", "AO3400A", SOT23,
          [("G", "PWR_HOLD"), ("S", "GND"), ("D", "Q6_G")],
          note="Lets the firmware keep power on after SW2 goes off, until it has shut down.",
@@ -184,10 +195,10 @@ PARTS: list[Part] = [
     # card instead (see the microSD section below). Same four registers, so the
     # firmware's driver is unchanged; only the address and the bit map move.
     Part("U4", "Interface_Expansion:TCA9534", "TCA9534PWR", "Package_SO:TSSOP-16_4.4x5mm_P0.65mm",
-         [("A0", "3V3_SW"), ("A1", "GND"), ("A2", "GND"),
+         [("A0", "3V3"), ("A1", "GND"), ("A2", "GND"),
           ("P0", "PWR_SENSE"), ("P1", "PWR_HOLD"), ("P2", "CHG_OFF_H"), ("P3", "STAT1"),
           ("P4", "STAT2"), ("P5", "SD_EN"), ("P6", "SD_CDn"),
-          ("GND", "GND"), ("SCL", "SCL"), ("SDA", "SDA"), ("VDD", "3V3_SW")],
+          ("GND", "GND"), ("SCL", "SCL"), ("SDA", "SDA"), ("VDD", "3V3")],
          note="8-bit I2C port at 0x21 (A0 high; indicator board's TCA9534 is 0x20, INA228 0x40). "
               "P0 in: 0 = switch on. P1 out: 1 = hold power. P2 out: 1 = charger off. P3, P4 in: "
               "charger STAT1, STAT2. P5 out: 1 = card powered. P6 in: card detect. P7 spare. "
@@ -195,19 +206,19 @@ PARTS: list[Part] = [
               "through their pull-downs. No reset pin: its output latch survives an ESP32 reset, "
               "which is what makes the watchdog path above work. INT unused: polled every 200 ms.",
          mpn="TI TCA9534PWR", verify="LCSC stock number."),
-    C("C12", "100n", "3V3_SW", "GND", "U4 decoupling."),
+    C("C12", "100n", "3V3", "GND", "U4 decoupling."),
 
     # --- current measurement --------------------------------------------------
     R("R17", "0.1 1%", "VSW", "VBAT_H", "Shunt in the Heltec's supply only. 0.5 A peak drops "
       "50 mV; INA228's 163.84 mV range gives ~3 uA resolution.", fp=R1206),
     Part("U3", "Sensor_Energy:INA228", "INA228", "Package_SO:TSSOP-10_3x3mm_P0.5mm",
-         [("A1", "GND"), ("A0", "GND"), ("SDA", "SDA"), ("SCL", "SCL"), ("VS", "3V3_SW"),
+         [("A1", "GND"), ("A0", "GND"), ("SDA", "SDA"), ("SCL", "SCL"), ("VS", "3V3"),
           ("GND", "GND"), ("Vbus", "VBAT_H"), ("Vin-", "VBAT_H"), ("Vin+", "VSW")],
-         note="Power monitor at I2C 0x40. Powered from the Heltec's switchable 3.3 V, so it "
-              "costs nothing when not measuring.", mpn="INA228AIDGSR"),
-    C("C11", "100n", "3V3_SW", "GND", "INA228 decoupling."),
-    R("R18", "4.7k", "SDA", "3V3_SW", "I2C pull-up."),
-    R("R19", "4.7k", "SCL", "3V3_SW", "I2C pull-up."),
+         note="Power monitor at I2C 0x40. Powered from the Heltec's always-on 3.3 V: 640 uA "
+              "measuring, under 5 uA in the shutdown mode the firmware can put it in.", mpn="INA228AIDGSR"),
+    C("C11", "100n", "3V3", "GND", "INA228 decoupling."),
+    R("R18", "4.7k", "SDA", "3V3", "I2C pull-up."),
+    R("R19", "4.7k", "SCL", "3V3", "I2C pull-up."),
 
     # --- to the Heltec ---------------------------------------------------------
     Part("J2", "Connector_Generic_MountingPin:Conn_01x02_MountingPin", "To Heltec battery",
@@ -219,16 +230,18 @@ PARTS: list[Part] = [
     Part("J3", "Connector_Generic_MountingPin:Conn_01x08_MountingPin", "To Heltec GNSS port",
          "Connector_Molex:Molex_PicoBlade_53261-0871_1x08-1MP_P1.25mm_Horizontal",
          [("1", "SD_CLK_H"), ("2", "SD_CMD_H"), ("3", "SD_D0_H"), ("4", "SCL"), ("5", "SDA"),
-          ("7", "3V3_SW"), ("8", "GND"), ("MP", "GND")],
-         note="Uses the Heltec's unused GNSS socket instead of soldered headers. Heltec V4.2 "
-              "pins: 1 RST_GPS=GPIO42, 2 PPS=GPIO41, 3 WAKE_UP=GPIO40, 4 RX_GPS=GPIO38, "
-              "5 TX_GPS=GPIO39, 6 always-on 3V3 (unused here), 7 switched 3V3 (VGNSS_Ctrl, "
-              "GPIO34, low = on), 8 GND. Rev B: pins 1-3 carry the card in 1-bit SD mode (the "
+          ("6", "3V3"), ("8", "GND"), ("MP", "GND")],
+         note="Uses the Heltec's unused GNSS socket instead of soldered headers. Pins on the "
+              "Heltec V4.2 and V4.3 schematics (both ESP32-S3R2): 1 RST_GPS=GPIO42, "
+              "2 PPS=GPIO41, 3 WAKE_UP=GPIO40, 4 RX_GPS=GPIO38, 5 TX_GPS=GPIO39, 6 always-on "
+              "3V3, 7 switched 3V3, 8 GND. Pins 1-3 carry the card in 1-bit SD mode (the "
               "ESP32-S3 routes its SD controller to any GPIO); clock on pin 1, the end with only "
-              "one neighbour. Meshtastic's heltec_v4 variant agrees on every pin.",
+              "one neighbour. Rev C takes its 3.3 V from pin 6, not 7: Heltec's R21 (10k) turns "
+              "pin 7 off whenever the ESP32 resets, and U4 would forget it was holding the power "
+              "on. NOT for the V4 R8 board: there GPIO42 also switches pin 7 and has 100 nF to "
+              "ground, and GPIO40 also switches Vext, so the card can't work.",
          mpn="Molex 53261-0871",
-         verify="Heltec V4.3 GNSS pinout, and that GPIO40-42 reach the socket with nothing "
-                "(pull resistor, level shifter) in the way."),
+         verify="On the Heltec in hand: marked V4.3 with the ESP32-S3R2, and 3.3 V on pin 6."),
 
     # --- microSD card (rev B) ------------------------------------------------------
     # Optional in use, always fitted: the socket is cheap, the card is the
@@ -256,7 +269,7 @@ PARTS: list[Part] = [
     R("R30", "10k", "SD_D1", "VSD", "DAT1 pull-up: unused in 1-bit mode, but must not float."),
     R("R31", "10k", "SD_D2", "VSD", "DAT2 pull-up, as DAT1."),
     R("R32", "10k", "SD_D3", "VSD", "DAT3 pull-up: held high so the card starts in SD mode, not SPI."),
-    R("R33", "100k", "SD_CDn", "3V3_SW", "Card-detect pull-up: reads 1 with no card."),
+    R("R33", "100k", "SD_CDn", "3V3", "Card-detect pull-up: reads 1 with no card."),
     Part("J5", "Connector:Micro_SD_Card_Det2", "microSD",
          "Connector_Card:microSD_HC_Molex_104031-0811",
          [("DAT2", "SD_D2"), ("DAT3/CD", "SD_D3"), ("CMD", "SD_CMD"), ("VDD", "VSD"),
@@ -272,8 +285,8 @@ PARTS: list[Part] = [
     # --- to the indicator board on the lid ----------------------------------------
     Part("J4", "Connector_Generic_MountingPin:Conn_01x04_MountingPin", "To indicator board",
          "Connector_Molex:Molex_PicoBlade_53261-0471_1x04-1MP_P1.25mm_Horizontal",
-         [("1", "3V3_SW"), ("2", "SDA"), ("3", "SCL"), ("4", "GND"), ("MP", "GND")],
-         note="I2C and switched 3.3 V out to the lights-and-button board on the lid, "
+         [("1", "3V3"), ("2", "SDA"), ("3", "SCL"), ("4", "GND"), ("MP", "GND")],
+         note="I2C and 3.3 V out to the lights-and-button board on the lid, "
               "through a keyed 4-way cable long enough to open the lid. Same pin order "
               "as the indicator board's J1, so the cable is straight through.",
          mpn="Molex 53261-0471",

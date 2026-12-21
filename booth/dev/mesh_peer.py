@@ -93,6 +93,10 @@ def main():
             time.sleep(a.announce_every)
 
     threading.Thread(target=announcer, daemon=True).start()
+    # Ready means announced. announce() only queues it: RNS 1.6 first mines a
+    # stamp in the background, which took 0 to 20 s here (mean 7.6 of 14), and
+    # sends it then. A visitor who came sooner had nothing replayed to them.
+    while dest.stamp is None: time.sleep(0.05)
     say(event="ready", address=RNS.hexrep(dest.hash, delimit=False), name=a.name)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     # kill -USR1 <pid> writes every thread's stack here, for finding a hang

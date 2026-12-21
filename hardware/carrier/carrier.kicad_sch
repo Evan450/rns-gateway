@@ -10611,7 +10611,7 @@
 		)
 		(uuid "d63d9bd8-8f20-504d-9719-2525e5098a1a")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 30.48 275.59 270)
 		(effects
 			(font
@@ -10732,7 +10732,7 @@
 		)
 		(uuid "5ddb8233-09fb-5060-8c1d-c5d5ec387738")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 91.44 275.59 270)
 		(effects
 			(font
@@ -12206,7 +12206,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "1M"
+		(property "Value" "47k"
 			(at 337.82 309.88 0)
 			(effects
 				(font
@@ -12242,7 +12242,7 @@
 				)
 			)
 		)
-		(property "Note" "Holds PWR_SWn at the cell when SW2 is off. 4 uA when on."
+		(property "Note" "Holds PWR_SWn at the cell when SW2 is off, against D4's leakage. 90 uA when on, nothing when off."
 			(at 335.28 314.96 0)
 			(hide yes)
 			(effects
@@ -12481,7 +12481,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "100k"
+		(property "Value" "470k"
 			(at 93.98 355.6 0)
 			(effects
 				(font
@@ -12517,7 +12517,7 @@
 				)
 			)
 		)
-		(property "Note" "PWR_SENSE pull-up: reads 1 when SW2 is off."
+		(property "Note" "PWR_SENSE pull-up: reads 1 when SW2 is off. High enough to limit what D4 can leak into a dead 3.3 V supply, low enough for U4's 1 uA input."
 			(at 91.44 360.68 0)
 			(hide yes)
 			(effects
@@ -12573,7 +12573,7 @@
 		)
 		(uuid "1deb5c38-e8e1-5d9d-b73c-84e6c481e379")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 91.44 367.03 270)
 		(effects
 			(font
@@ -12756,7 +12756,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "1M"
+		(property "Value" "47k"
 			(at 215.9 355.6 0)
 			(effects
 				(font
@@ -12792,7 +12792,7 @@
 				)
 			)
 		)
-		(property "Note" "Holds Q6 off unless SW2 or Q7 pulls its gate down."
+		(property "Note" "Holds Q6 off unless SW2 or Q7 pulls its gate down, against Q7's leakage (5 uA max at 55 C). 90 uA when on, nothing when off."
 			(at 213.36 360.68 0)
 			(hide yes)
 			(effects
@@ -13283,7 +13283,7 @@
 		)
 		(uuid "73000c19-a397-5f39-9a47-62977a0a7871")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 17.78 408.94 180)
 		(effects
 			(font
@@ -13556,7 +13556,7 @@
 		)
 		(uuid "24fa02db-cec9-5d64-a0e7-a3cf3ae9b2d1")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 30.48 388.62 90)
 		(effects
 			(font
@@ -13664,7 +13664,7 @@
 		)
 		(uuid "598879e4-71a8-555d-afd8-2fb98f82d286")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 91.44 400.05 90)
 		(effects
 			(font
@@ -13880,7 +13880,7 @@
 				)
 			)
 		)
-		(property "Note" "Power monitor at I2C 0x40. Powered from the Heltec's switchable 3.3 V, so it costs nothing when not measuring."
+		(property "Note" "Power monitor at I2C 0x40. Powered from the Heltec's always-on 3.3 V: 640 uA measuring, under 5 uA in the shutdown mode the firmware can put it in."
 			(at 213.36 411.48 0)
 			(hide yes)
 			(effects
@@ -14023,7 +14023,7 @@
 		)
 		(uuid "0d2042cf-6738-5380-8250-0269fd5ed1dd")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 213.36 396.24 90)
 		(effects
 			(font
@@ -14211,7 +14211,7 @@
 		)
 		(uuid "fded1df7-f97c-5c43-bd01-266912028a64")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 274.32 400.05 90)
 		(effects
 			(font
@@ -14353,7 +14353,7 @@
 		)
 		(uuid "2a40fba5-273f-5d25-9aff-61f2bd1759e0")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 335.28 412.75 270)
 		(effects
 			(font
@@ -14474,7 +14474,7 @@
 		)
 		(uuid "6c2efdb9-beeb-5879-b75a-acf221d80464")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 30.48 458.47 270)
 		(effects
 			(font
@@ -14711,7 +14711,7 @@
 				)
 			)
 		)
-		(property "Note" "Uses the Heltec's unused GNSS socket instead of soldered headers. Heltec V4.2 pins: 1 RST_GPS=GPIO42, 2 PPS=GPIO41, 3 WAKE_UP=GPIO40, 4 RX_GPS=GPIO38, 5 TX_GPS=GPIO39, 6 always-on 3V3 (unused here), 7 switched 3V3 (VGNSS_Ctrl, GPIO34, low = on), 8 GND. Rev B: pins 1-3 carry the card in 1-bit SD mode (the ESP32-S3 routes its SD controller to any GPIO); clock on pin 1, the end with only one neighbour. Meshtastic's heltec_v4 variant agrees on every pin."
+		(property "Note" "Uses the Heltec's unused GNSS socket instead of soldered headers. Pins on the Heltec V4.2 and V4.3 schematics (both ESP32-S3R2): 1 RST_GPS=GPIO42, 2 PPS=GPIO41, 3 WAKE_UP=GPIO40, 4 RX_GPS=GPIO38, 5 TX_GPS=GPIO39, 6 always-on 3V3, 7 switched 3V3, 8 GND. Pins 1-3 carry the card in 1-bit SD mode (the ESP32-S3 routes its SD controller to any GPIO); clock on pin 1, the end with only one neighbour. Rev C takes its 3.3 V from pin 6, not 7: Heltec's R21 (10k) turns pin 7 off whenever the ESP32 resets, and U4 would forget it was holding the power on. NOT for the V4 R8 board: there GPIO42 also switches pin 7 and has 100 nF to ground, and GPIO40 also switches Vext, so the card can't work."
 			(at 152.4 457.2 0)
 			(hide yes)
 			(effects
@@ -14720,7 +14720,7 @@
 				)
 			)
 		)
-		(property "Verify" "Heltec V4.3 GNSS pinout, and that GPIO40-42 reach the socket with nothing (pull resistor, level shifter) in the way."
+		(property "Verify" "On the Heltec in hand: marked V4.3 with the ESP32-S3R2, and 3.3 V on pin 6."
 			(at 152.4 457.2 0)
 			(hide yes)
 			(effects
@@ -14872,24 +14872,24 @@
 	)
 	(wire
 		(pts
-			(xy 147.32 464.82)
-			(xy 144.78 464.82)
+			(xy 147.32 462.28)
+			(xy 144.78 462.28)
 		)
 		(stroke
 			(width 0)
 			(type default)
 		)
-		(uuid "bcf1c155-cc8c-509b-a375-a736f2f6aa95")
+		(uuid "42f31d3f-d1a1-5255-82ff-eff05a079515")
 	)
-	(label "3V3_SW"
-		(at 144.78 464.82 180)
+	(label "3V3"
+		(at 144.78 462.28 180)
 		(effects
 			(font
 				(size 1.27 1.27)
 			)
 			(justify right bottom)
 		)
-		(uuid "c6d75b64-f206-5f26-8e04-df683fd1bd4b")
+		(uuid "35f346b7-b0ad-5a9e-ac56-a9d62ff9a115")
 	)
 	(wire
 		(pts
@@ -14934,8 +14934,8 @@
 		(uuid "217481db-7646-5ec7-b790-84cacba52a12")
 	)
 	(no_connect
-		(at 147.32 462.28)
-		(uuid "f0d6bb47-670e-56c7-bc0d-45ab55676a02")
+		(at 147.32 464.82)
+		(uuid "ec61e9b1-c432-5798-a7a8-7899dabf77e1")
 	)
 	(symbol
 		(lib_id "Device:R")
@@ -16690,7 +16690,7 @@
 		)
 		(uuid "01251649-b65c-5ba0-879a-ff2a0e716eb1")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 274.32 549.91 270)
 		(effects
 			(font
@@ -17119,7 +17119,7 @@
 				)
 			)
 		)
-		(property "Note" "I2C and switched 3.3 V out to the lights-and-button board on the lid, through a keyed 4-way cable long enough to open the lid. Same pin order as the indicator board's J1, so the cable is straight through."
+		(property "Note" "I2C and 3.3 V out to the lights-and-button board on the lid, through a keyed 4-way cable long enough to open the lid. Same pin order as the indicator board's J1, so the cable is straight through."
 			(at 30.48 589.28 0)
 			(hide yes)
 			(effects
@@ -17172,7 +17172,7 @@
 		)
 		(uuid "1a64dc1c-5d8c-5c52-9e6b-43a52ac11e7a")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 22.86 586.74 180)
 		(effects
 			(font
@@ -17344,7 +17344,7 @@
 		)
 		(uuid "a2683b57-a953-5a9e-a1cf-7d31fa66b7b0")
 	)
-	(label "3V3_SW"
+	(label "3V3"
 		(at 30.48 647.7 270)
 		(effects
 			(font

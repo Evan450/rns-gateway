@@ -70,6 +70,7 @@ It has no I2C controller, no SX1262 and no WiFi. So the qemu build's board backe
 
 - The Heltec is powered while the switch is on, the carrier's expander holds the supply on, or USB is plugged in.
 - When none of those holds, QEMU is killed on the spot and every chip resets.
+- Deep sleep stops QEMU but leaves the board as it is, and the firmware boots again when its time is up, 300 times faster than it asked for.
 - Turning the switch back on boots QEMU again on the same flash file, so NVS survives.
 
 To watch it boot (the console prints the status page's address):
@@ -102,7 +103,8 @@ py -3.13 -m pytest ..\sim
   - Power: handshake ordering, debounce, timeouts, reboot with the switch off, a reset expander, USB. The expander's other outputs (charge-off, card power) can't move the hold, survive a glitch restore, and stay put when the hold drops.
   - DNS: answers, every name, AAAA and other opcodes, responses never answered, eight kinds of malformed packet, and 20,000 random or mangled packets.
   - Lights and button: light patterns, button debounce.
-  - Battery: INA228 calibration and sign handling, charger decoding.
+  - Battery: INA228 calibration and sign handling, no reading passed off as new before the chip has one, charger decoding.
+  - Low battery: stopping on a flat cell but not on a dip, not on USB, starting only once it has recovered, and a stop voltage checked against the charger's own limit, worked out from design.py.
   - Optimizer: cost formula, break-even presets, learning, tracking a change, the guard against an adversary, save and load, damaged state.
 - **Optimizer evaluation, 4 tests, about 2 s.** A cut-down `optim_eval` run that fails if the learner stops paying its way or the guard stops containing it.
 - **Reticulum on the chip, 2 tests, about 5 s.** The firmware's selftest in QEMU matches Python RNS on 14 checks, and the stamp it mines is handed to Python RNS to confirm when `RNSGW_RNS_PYTHON` names a Python with RNS 1.6 (e.g. `wsl -e /home/you/rnsgw-interop/venv/bin/python`); without it that last step skips.
@@ -113,13 +115,14 @@ py -3.13 -m pytest ..\sim
   - A visitor (`booth/test/talk.mjs`) gets Mesh Echo replayed at 3 hops, messages it through the firmware and rnsd, and gets the verified echo over a link. The peer validates the visitor's signature, so the visitor's announce crossed the box too.
 
   3 of 3 consecutive runs passed after patch 0006; before it, the replay failed whenever the visitor arrived soon after the peer's announce.
-- **Emulator, 17 tests plus 1 expected failure, about a minute.** The real firmware in QEMU:
+- **Emulator, 20 tests plus 1 expected failure, about a minute and a half.** The real firmware in QEMU:
   - Boot takes the hold.
   - With visits shortened to 3 s every 10 s by a test option, the box hears two Meshtastic nodes on LongFast, one directly and one relayed from two hops out, reports them on `/status`, and is back on its own channel and hearing Python RNS announces afterwards.
   - Two announces from Python RNS, sent by an RNode-style peer on the simulated air (one frame, and two), go back out over LoRa as transport: HEADER_2, one hop, the box's identity, the rest byte-identical. The front end is on transmit only while transmitting.
   - Switch-off shuts down cleanly, and the next boot reports a clean power-off.
   - Pulling the battery is reported as unclean.
-  - A reset in the middle of a shutdown is handled (both rail cases, see below).
+  - Wrecking the settings partition costs the boot count, not the identity.
+  - A reset in the middle of a shutdown still finishes it (see below).
   - A reset expander gets its hold back.
   - The DNS answers every name with the box, over UDP from the PC.
   - A card going in is powered and mounted (a 64 MB FAT16 image, sized right), and coming out is unmounted and unpowered.
@@ -127,6 +130,7 @@ py -3.13 -m pytest ..\sim
   - Switch-off unmounts the card before the shutdown completes.
   - Telemetry matches the battery model to the datasheet's resolution.
   - The Battery light follows charging, low battery and a charger fault.
+  - A flat battery puts the box to sleep with everything off, it writes nothing to flash while it waits, and it starts again once the cell has recovered. The switch still cuts the power while it's asleep, and USB keeps it running.
   - The status page answers over emulated Ethernet.
   - The booth button counts presses.
   - On USB, switch-off halts the firmware, and switching back on restarts it.
@@ -171,7 +175,8 @@ Upstream status (2026-12-09): 0001 is upstream issue [74](https://github.com/att
   - the hardware RNG giving fresh bytes.
 
   14 of 14 pass.
-- **Size.** With the stack linked in, the hardware build was 518 KB (66% of the app partition free) and the emulator build 614 KB (60% free). With the transport node, web server and booth page added: 760 KB (51% free) and 912 KB (41% free). With WiFi, the card and LoRa the hardware build reached 1,406 KB, 94% of the stock 1.5 MB slot, so `partitions.csv` now gives the app 4 MB (66% free; the emulator build 76%), keeping NVS at the same offset so the identity survives the change. About 12 MB of flash is still unallocated. How much of that is the stack itself wasn't measured.
+- **Memory.** The hardware build uses the ESP32-S3R2's 2 MB of PSRAM: `malloc()` puts blocks over 16 KB there, and smaller ones too once the chip's own RAM is full. A board without it still boots. The emulator build leaves it off, so the emulator tests also show the chip's own 512 KB is enough for what they do. How much is free on a real board, with WiFi running, isn't measured.
+- **Size.** With the stack linked in, the hardware build was 518 KB (66% of the app partition free) and the emulator build 614 KB (60% free). With the transport node, web server and booth page added: 760 KB (51% free) and 912 KB (41% free). With WiFi, the card and LoRa the hardware build reached 1,406 KB, 94% of the stock 1.5 MB slot, so `partitions.csv` now gives the app 4 MB (66% free; the emulator build 76%), keeping NVS at the same offset. About 12 MB of flash is still unallocated. How much of that is the stack itself wasn't measured.
 
 **Things the ESP-IDF component handles** (`components/microreticulum/CMakeLists.txt`):
 
@@ -179,7 +184,7 @@ Upstream status (2026-12-09): 0001 is upstream issue [74](https://github.com/att
 - Defining `ESP32` to unlock Crypto's ESP32 code was tried and rejected. It changes `AES.h`'s class layout for Crypto but not for microReticulum, the kind of mismatch that corrupts memory quietly.
 - C++ exceptions are on (`sdkconfig.defaults`): microReticulum throws on bad packets and keys.
 
-**Must do before the first real identity is made:** the ESP32's `esp_random()` is only truly random while the radio is on, or after `bootloader_random_enable()`. The box's identity is created once, at first boot, and lives forever, so the firmware must create it only after WiFi is up or with the bootloader random source on. QEMU can't show this.
+**Where the identity's randomness comes from:** the ESP32's `esp_random()` is only truly random while the radio is on, or after `bootloader_random_enable()`, which must be off again before anything uses the radio. The box's identity is created once, at first boot, and lives forever, so `main/ident.c` makes it with that source on, before anything else starts. QEMU can't show this.
 
 **Not done yet:** a filesystem in flash for the stack, a TCP server interface for WiFi clients, and anything on real hardware. The transport node and the booth are in (see *The booth and the transport node*). Upstream still lacks ratchets and Channel/Buffer. Mining costs on real hardware are the PR's estimates (announce stamp 5–7 min once per destination, each link request 12–30 s), not measurements.
 
@@ -190,7 +195,7 @@ Upstream status (2026-12-09): 0001 is upstream issue [74](https://github.com/att
 - **One interface per visitor.** Each booth WebSocket becomes an interface of its own, the way Python's `TCPServerInterface` spawns one per client. Transport then sends a packet only to the visitor it's for, rather than to everyone at the booth. They're in gateway mode, so the box goes looking for paths its visitors ask about.
 - **Announce replay.** RNS 1.6 passes on one announce per address per hour, so a visitor who walks up would usually see nobody. The node remembers the last 64 destinations it heard (up to 6 hours old). When a visitor connects, it calls the stack's own path-request answer for each one still in the path table, which resends the cached announce to that visitor alone. It skips destinations whose path has gone, because asking would send path requests out over every other interface, LoRa included.
 - **The uplink.** A TCP client that speaks Python RNS's `TCPInterface` framing (HDLC), reconnecting every 5 s. In the emulator this is how the box reaches a real Python RNS mesh: `sdkconfig.qemu` points it at `10.0.2.2:42420`, the PC as QEMU sees it. Off in the hardware build (`CONFIG_GW_UPLINK_HOST` empty).
-- **The identity** is made once and kept in NVS (namespace `rns`). On hardware it's made with the bootloader's entropy source switched on, as *Must do before the first real identity is made* requires. Nothing else survives a reboot yet: the stack is given microStore's no-op filesystem and keeps its tables in RAM, so paths are relearned after a restart.
+- **The identity** is made once and kept in a flash partition of its own (`ident`). The settings partition is erased when it can't be read, so the box can still run, and that used to take the identity with it: everyone's paths through the box would have led nowhere. The `ident` partition is never erased. If it can't be read, the box runs on a temporary identity and says so on the console. Nothing else survives a reboot yet: the stack is given microStore's no-op filesystem and keeps its tables in RAM, so paths are relearned after a restart.
 - **The page** is served gzipped from flash with an ETag, so a returning visitor gets a 304. Unknown URLs redirect to `/`, which is what phones need to show a captive portal. 118 KB of page is 42 KB gzipped, and the whole firmware grew from 614 KB to 912 KB with the node, the web server and the page (41% of the app partition still free).
 - **The box's own destinations aren't announced yet** (probe, remote management): each announce stamp takes minutes to mine on this chip, and nothing needs them so far.
 
@@ -221,11 +226,24 @@ Results with the assumed energy costs (VERIFY on the board):
 
 What's not done: the access point exists now but stays on all the time, so nothing calls the optimizer on the chip yet. It compiles into both builds, and wiring it to switch the access point (with the state saved in NVS) is part of the power phase.
 
-## A hardware question the emulator raised
+## A hardware question the emulator raised, answered
 
-The carrier's expander holds the power on, and it is powered from the GNSS port's switched 3.3 V rail, which a Heltec GPIO switches. During an ESP32 reset that GPIO isn't driven. If the rail drops then, the expander resets and the hold goes with it: a watchdog reset during a shutdown cuts the power instead of finishing.
+The carrier's expander holds the power on, so it has to keep its own supply when the ESP32 resets. Up to carrier rev B it ran from the GNSS port's switched 3.3 V, and the emulator showed what would happen if that rail dropped during a reset: the expander resets, the hold goes with it, and a watchdog reset during a shutdown cuts the power instead of finishing.
 
-`Board(rail_default_on=...)` simulates both cases, and both are tested. The pin is now known: GPIO34, low for on, the same as Meshtastic's Heltec V4 variant (`GW_PIN_GNSS_RAIL` 34, `GW_GNSS_RAIL_ON_LEVEL` 0). Which way the rail goes while the pin floats depends on a pull resistor in the V4.3 schematic, which hasn't been checked. Powering the expander from the always-on 3.3 V on GNSS pin 6 would remove the question entirely.
+Heltec's V4.2 and V4.3 schematics show that it does drop. A 10k pull-up (R21) switches the rail off whenever GPIO34 isn't driven. So carrier rev C runs its chips from GNSS pin 6, which is always on, and the firmware no longer drives GPIO34. A reset during a shutdown now finishes it, which is tested.
+## Stopping before the battery is too flat
+
+Nothing in the hardware stops the box from running its cell down. With the switch on, the power is on, and the cell's protector only cuts in at 2.4 V. That would be a trap for a solar box. Below about 3.03 V the charger treats the cell as damaged and gives it only 100 mA for 30 minutes, and the box takes 75 to 170 mA from the same place. It could sit flat in full sun, day after day.
+
+So `gw_lowbatt.c` stops first:
+
+- **Below 3.20 V**, three readings in a row, it closes the network and the card, records why, and goes into deep sleep. Three readings, because a transmission can dip the voltage for a moment.
+- **Every 10 minutes** (`GW_LOWBATT_SLEEP_S`) it wakes for about half a second and looks. It blinks the Battery light twice, so someone who has just switched it on can see what's wrong.
+- **From 3.50 V** it starts again, and the boot is recorded as `low-battery`, not `unclean`. The gap between the two voltages stops a cell that springs back once the load is gone from starting the box over and over.
+- **Asleep, everything it can switch off is off:** the radio and its front end, the lights, the card, and the power monitor's conversions. The power hold is released too, so the interior switch cuts the power directly.
+- **On USB** it does nothing: the cell isn't being drained.
+
+Stopping goes through a restart, so there's one way into deep sleep, from a fresh boot with nothing running. **Not verified without a board:** the sleep current, and that the frozen pins really keep the front end off. The 3.20 V and 3.50 V are chosen from the charger's datasheet and design.py, not measured on a cell.
 
 ## The booth's WiFi and captive portal
 
