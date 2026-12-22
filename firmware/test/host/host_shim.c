@@ -69,6 +69,7 @@ EXPORT void host_lights_set(int which, int mode) { gw_lights_set(&lights, which,
 EXPORT void host_lights_flash(int which, uint32_t now, uint32_t ms) { gw_lights_flash(&lights, which, now, ms); }
 EXPORT int host_lights_lit(uint32_t now) { return gw_lights_lit(&lights, now); }
 EXPORT int host_lights_update(uint32_t now) { return gw_lights_update(&lights, now); }
+EXPORT uint32_t host_lights_next(uint32_t now, uint32_t max) { return gw_lights_next_ms(&lights, now, max); }
 EXPORT int host_button_poll(void)   // -1 bus error, 1 new press, 0 otherwise
 {
     bool raw;
@@ -104,6 +105,21 @@ EXPORT int host_lowbatt_may_start(int have, float v, float i, int was_flat) { re
 
 EXPORT int host_charge_decode(int stat1_high, int stat2_high) { return gw_charge_decode(stat1_high, stat2_high); }
 EXPORT int host_battery_light(int charge, int have_vbat, float vbat) { return gw_battery_light((gw_charge_t)charge, have_vbat, vbat); }
+
+// --- when the booth's WiFi is up ------------------------------------------------
+#include "gw_relay.h"
+static gw_relay_t relay;
+EXPORT void host_relay_init(float on_w, float wake_j, float miss_j, float low_x, uint32_t hold_ms, uint32_t now)
+{
+    gw_opt_costs_t k = {on_w, wake_j, miss_j, low_x};
+    gw_relay_init(&relay, &k, hold_ms, now);
+}
+EXPORT int host_relay_feed(uint32_t now, int in_use, int press, int hour, int low)
+{
+    return gw_relay_feed(&relay, now, in_use, press, hour, low);
+}
+EXPORT uint32_t host_relay_timeout(void) { return relay.quiet ? relay.choice.timeout_ms : 0; }
+EXPORT uint32_t host_relay_gaps(int ctx) { return relay.opt.s.n[ctx]; }
 
 // --- WiFi timeout optimizer -----------------------------------------------------
 #include "gw_optim.h"

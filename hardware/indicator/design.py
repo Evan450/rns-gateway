@@ -45,10 +45,10 @@ def R(ref, value, a, b, note=""):
 # spare; blue, white and true green need about 3 V and would barely light.
 # Position and the printed label say what each one means, not colour alone.
 LIGHTS = [
-    ("D1", "Power", "green 570 nm", "on: running. Fast blink: shutting down after the power switch went off."),
+    ("D1", "Power", "green 570 nm", "a blip every 4 s: running. On: the same, for 10 s after switching on or pressing the button. Fast blink: shutting down after the power switch went off."),
     ("D2", "Activity", "yellow 590 nm", "flashes on every LoRa packet and whenever someone uses the booth."),
-    ("D3", "Battery", "orange 605 nm", "on: charging. Slow blink: battery low. Off: neither."),
-    ("D4", "Fault", "red 630 nm", "on: something needs attention (cold lockout, radio error, failed check)."),
+    ("D3", "Battery", "orange 605 nm", "on: charging. Blink every second: battery low. Off: neither."),
+    ("D4", "Fault", "red 630 nm", "blink every second: something needs attention (cold lockout, radio error, failed check)."),
 ]
 
 PARTS: list[Part] = [
@@ -88,5 +88,5 @@ for i, (ref, label, colour, meaning) in enumerate(LIGHTS, 1):
     PARTS.append(Part(ref, "Device:LED", colour, LED0603, [("1", f"LED{i}"), ("2", f"LEDA{i}")],
                       note=f"{label}: {meaning}", verify="LCSC stock number and brightness in daylight."))
     # (3.3 V - 2.0 V) / 150 ohm = 8.7 mA, well inside the expander's limit; the
-    # firmware blinks rather than holding them on, to keep the average down.
+    # firmware blinks the ones that can last for days, to keep the average down.
     PARTS.append(R(f"R{i}", "150", "3V3", f"LEDA{i}", f"{label} light current: about 8.7 mA when on."))

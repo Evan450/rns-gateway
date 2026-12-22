@@ -2,6 +2,10 @@
 CONFIG_GW_SIM=y
 CONFIG_GW_TEST_HOOKS=y
 CONFIG_ETH_USE_OPENETH=y
+# QEMU's network card loses frames when a burst finds no free buffer, and TCP
+# then waits up to 6 s to resend: a delay the box itself doesn't have. The
+# default is 4.
+CONFIG_ETH_OPENETH_DMA_RX_BUFFER_NUM=16
 # No PSRAM here, so the emulator tests also show that the chip's own RAM is enough.
 CONFIG_SPIRAM=n
 CONFIG_GW_TELEMETRY_MS=1000

@@ -44,8 +44,9 @@ def find_qemu() -> str | None:
     return os.environ.get("GW_QEMU") or (hits[-1] if hits else shutil.which(exe))
 
 
-def free_port() -> int:
-    with socket.socket() as s:
+def free_port(kind=socket.SOCK_STREAM) -> int:
+    """A port nobody has. TCP and UDP ports are separate: one can be free and the other not."""
+    with socket.socket(socket.AF_INET, kind) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
 
@@ -57,6 +58,7 @@ class Sim:
         self.qemu = find_qemu()
         if not self.qemu:
             raise FileNotFoundError("qemu-system-xtensa not found (idf_tools.py install qemu-xtensa)")
+        self.workdir = workdir
         workdir.mkdir(parents=True, exist_ok=True)
         self.flash = workdir / "flash.bin"
         self.efuse = workdir / "efuse.bin"
@@ -69,7 +71,8 @@ class Sim:
         self.events: list[tuple[float, str]] = []  # power-on, power-off, reset, exit
         self.tunnel_log: list[str] = []
         self.http_port = free_port()
-        self.dns_port = free_port()   # UDP on 127.0.0.1, forwarded to the box's port 53
+        self.dns_port = free_port(socket.SOCK_DGRAM)   # on 127.0.0.1, forwarded to the box's port 53
+        self.broken = ""          # why QEMU quit, if it did so by itself: it won't be started again
         # A raw disk image for QEMU's SD card. The socket's detect switch is the
         # board's card_in; QEMU's card itself is there for the whole run.
         self.sd_image = sd_image
@@ -254,9 +257,13 @@ class Sim:
                     code = self.proc.returncode
                     self._event("esp reset" if code == 0 else f"qemu exited {code}")
                     self.proc = None
+                    if code:
+                        said = (self.workdir / "qemu.log").read_text(errors="replace")
+                        self.broken = f"qemu exited {code}: {said[-600:]}"
                 self._check_power()
                 asleep = self.wake_at is not None and time.monotonic() < self.wake_at
-                if not self.proc and self.auto_power and self.board.powered and not asleep:
+                if (not self.proc and not self.broken and self.auto_power
+                        and self.board.powered and not asleep):
                     self._launch()
             time.sleep(0.02)
 
@@ -304,6 +311,8 @@ class Sim:
                 i += 1
                 if m:
                     return m
+            if self.broken:
+                raise RuntimeError(self.broken)
             time.sleep(0.02)
         tail = "\n".join(l for _, l in self.lines[-40:])
         raise TimeoutError(f"no {pattern!r} within {timeout}s; console tail:\n{tail}")
@@ -314,6 +323,8 @@ class Sim:
             for t, e in self.events[since:]:
                 if e == what:
                     return t
+            if self.broken:
+                raise RuntimeError(self.broken)
             time.sleep(0.02)
         raise TimeoutError(f"no {what!r} event within {timeout}s; events: {self.events}")
 

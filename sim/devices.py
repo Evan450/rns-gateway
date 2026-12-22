@@ -192,6 +192,7 @@ class TestController(I2CDevice):
     CRASH_IN_SHUTDOWN = 0x02   # abort(): panic and reboot
     # Register 1 holds options instead, which stay set.
     MESHT_SOON = 0x01          # visit the Meshtastic channel 3 s in every 10 s
+    RELAY = 0x02               # the relay profile: WiFi off after 10 s of quiet, 5 s after a press at least
 
     def __init__(self):
         self.flags = 0

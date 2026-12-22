@@ -30,6 +30,15 @@ gw_ident_t gw_ident_load(uint8_t key[GW_IDENT_KEY]);
 
 void gw_net_start(void);
 void gw_net_stop(void);
+void gw_net_use(void);       // someone is using the booth: a page, or a phone joining the WiFi
+bool gw_net_used(void);      // has anyone since the last call, or is a visitor connected now?
+void gw_net_wifi(bool up);   // switch the access point off, or back on
+
+// The relay profile (wifi.c): WiFi off when nobody uses the booth.
+void gw_wifi_manage(uint32_t hold_ms, float miss_j);   // start it; without this WiFi stays up
+void gw_wifi_press(void);    // the booth button
+void gw_wifi_save(void);     // keep what it has learned: before the power goes
+bool gw_wifi_managed(unsigned *offs);   // is it running, and how often has it switched WiFi off
 typedef struct {
     bool card_in, powered, mounted;
     int error;                 // esp_err_t of the last failed mount, 0 if none

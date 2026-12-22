@@ -54,7 +54,7 @@ Pegs moulded onto the cradle's underside would need the whole plate supported to
 3. Bend each tab into an L, down the end face and then out along the board, so it lies flat on its pad with the cell seated in the cradle. Bend with pliers away from the cell, never levering against the weld.
 4. Push the cradle's pins into the holder's peg holes and seat the cell, + end at the "+" mark.
 5. Tin each pad, flux the tab, and solder it with a hot iron (60 W class), 2–3 seconds per joint. The iron touches the tab and pad only, never the can.
-6. Fit the board in the case as usual. If the Power light never comes on, the cell is backwards: Q4 is blocking it, as designed. Unsolder and turn it round.
+6. Fit the board in the case as usual. If the Power light doesn't come on for the first 10 seconds, the cell is backwards: Q4 is blocking it, as designed. Unsolder and turn it round.
 
 Replacing the cell becomes a bench job: two joints to unsolder, a minute's work, but not something to do up a pole.
 

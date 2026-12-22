@@ -132,8 +132,9 @@ class Bridge:
         body = f.read_bytes()
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if f.suffix in (".js", ".mjs"): ctype = "text/javascript"
+        cache = "no-cache" if f.name == "index.html" else "max-age=60"   # as the firmware does
         writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
-                     f"Cache-Control: no-cache\r\nConnection: close\r\n\r\n".encode() + (body if method != "HEAD" else b""))
+                     f"Cache-Control: {cache}\r\nConnection: close\r\n\r\n".encode() + (body if method != "HEAD" else b""))
         await writer.drain()
         writer.close()
 

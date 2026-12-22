@@ -1,0 +1,2 @@
+# Relay profile, on top of sdkconfig.defaults: python build.py relay
+CONFIG_GW_PROFILE_RELAY=y

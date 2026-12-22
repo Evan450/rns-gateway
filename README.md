@@ -22,7 +22,7 @@ Status: **hardware designed; firmware started, emulator-tested only.** The box's
 
 1. **Traffic manager.** One Reticulum transport instance with several interfaces. Packets, announces and path requests move between them under Reticulum's own rules, so we don't invent a routing scheme. On top of that we add the things a slow radio link needs: per-interface announce rate caps, so the WiFi side's flood of announces doesn't eat the LoRa airtime, plus a queue with priorities and airtime accounting.
 2. **Gateway both ways.** People with Reticulum software (Sideband, MeshChat, NomadNet, rnsd) connect over WiFi by TCP, or the box dials out to a backbone. Stock software, no changes. People with nothing use the booth.
-3. **Off-grid.** Same firmware, two power profiles. *Gateway*: WiFi always up, for mains or a big panel. *Relay*: LoRa always listening, WiFi asleep until someone presses the booth button, a schedule wakes it, or a client needs it. Battery voltage, solar input and temperature are reported over Reticulum, so the box can be watched remotely.
+3. **Off-grid.** Same firmware, two power profiles. *Gateway*: WiFi always up, for mains or a big panel. *Relay*: LoRa always listening, WiFi asleep until someone presses the booth button. Both are in the firmware, picked when it's built ([how relay decides](firmware/README.md#on-the-box-the-relay-profile)). Waking WiFi on a schedule, or because a client needs it, isn't written. Battery voltage, solar input and temperature are reported over Reticulum, so the box can be watched remotely.
 
 ## The booth
 

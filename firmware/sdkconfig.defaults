@@ -21,6 +21,10 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=5
 CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
 
+# The CPU drops from 160 MHz to 80 whenever nothing needs it (main.c). By the
+# ESP32-S3 datasheet (table 5-9) an idle chip then takes 22.0 mA, not 27.6.
+CONFIG_PM_ENABLE=y
+
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 # microReticulum throws C++ exceptions (bad packets, bad keys); without
@@ -28,7 +32,19 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_COMPILER_CXX_EXCEPTIONS=y
 
 # The booth: its page and its WebSocket share one web server. Each visitor
-# holds one socket open, so allow more than the default 10 in all.
+# holds one socket open: 16 connections, 3 sockets for the server itself, and
+# the DNS's and the uplink's.
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
-CONFIG_LWIP_MAX_SOCKETS=20
+# Wanted for what else it does: with every connection in use, the server then
+# clears the oldest one's seat at once. Otherwise it leaves itself a message to,
+# sometimes twice, and the second one throws out the newcomer. The waiting it's
+# named for never comes up: visitors.c has one job queued at a time, and the
+# server's own task never queues any.
+CONFIG_HTTPD_QUEUE_WORK_BLOCKING=y
+CONFIG_LWIP_MAX_SOCKETS=24
+# A connection past this cap is refused before the web server can make room for it
+CONFIG_LWIP_MAX_ACTIVE_TCP=24
+# So a visitor who vanished can be hung up on at once (visitors.c), rather than
+# keeping their unsent data for minutes.
+CONFIG_LWIP_SO_LINGER=y

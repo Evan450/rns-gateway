@@ -8,10 +8,10 @@ The gateway's ESP32-S3 firmware (ESP-IDF v6.1.1, C). It has never run on a real 
 
 - `components/gw_core/`: board logic in plain C with no ESP-IDF calls, so the same files build into the PC tests.
   - `gw_power`: the interior switch and its safe-shutdown handshake with the carrier's TCA9534 (U4, address 0x21). It owns the expander's output and direction registers, so the charger's charge-off and the card's power go through it too (`gw_power_set_outputs`), and nothing else can drop the hold by accident.
-  - `gw_lights`: the indicator board's TCA9534 lights and the button.
+  - `gw_lights`: the indicator board's TCA9534 lights and the button. A lit light costs 8.7 mA, so Power holds steady for 10 s after switching on or a button press and then blips for 40 ms every 4 s (0.09 mA on average), and Fault and a low battery light up for a tenth of every second.
   - `gw_ina228`: the battery monitor.
   - `gw_battery`: the BQ24650 status pins and the Battery light.
-  - `gw_optim`: the WiFi timeout optimizer (see below).
+  - `gw_optim` and `gw_relay`: the WiFi timeout optimizer, and when WiFi is up in the relay profile (see below).
   - `gw_dns`: the captive-portal DNS replies: every A query gets the box's address.
 - `components/gw_board/`: the board backend. `board_hw.c` drives the real I2C controller and GPIOs. `board_sim.c` sends the same requests over UART1 to the simulator. Kconfig `GW_SIM` picks one.
 - `components/microreticulum/`: the Reticulum stack as an ESP-IDF component. Its sources aren't stored here (see `third_party/`). Ours in it:
@@ -19,7 +19,7 @@ The gateway's ESP32-S3 firmware (ESP-IDF v6.1.1, C). It has never run on a real 
   - `gw_node.cpp`: the transport node, its booth and uplink interfaces, and announce replay.
   - `gw_posix.c`: `nanosleep`, which the stack calls and ESP-IDF lacks.
 - `third_party/`: `fetch.py` clones microReticulum and its libraries at pinned commits into `third_party/src/` (gitignored) and applies `patches/`. `build.py` runs it first; it needs git and Python 3.12+.
-- `main/`: the app. Boot record in NVS, the power, UI and telemetry tasks, the network (`net.c`: the WiFi access point, or Ethernet in QEMU; the booth page, its WebSocket, `/status`, the DNS) and the microSD card (`sd.c`).
+- `main/`: the app. Boot record in NVS, the power, UI and telemetry tasks, the network (`net.c`: the WiFi access point, or Ethernet in QEMU; the booth page, `/status`, the DNS), the booth's WebSockets (`visitors.c`), switching WiFi off when it's quiet (`wifi.c`) and the microSD card (`sd.c`).
 - `pack_booth.py`: gzips `../booth/web` into `main/booth_files.c` (gitignored). `build.py` runs it before every build, so the page in flash is always the page in the repo.
 - `test/interop/run.sh`: the live interop test against Python RNS, on Linux or WSL (see *Reticulum stack*).
 - `test/host/`: the PC tests. `corelib.py` compiles `gw_core` into a DLL with MSYS2 gcc, and pytest drives it through ctypes, against the chip models in `../sim/devices.py`.
@@ -97,14 +97,15 @@ py -3.13 -m pytest test\host
 py -3.13 -m pytest ..\sim
 ```
 
-- **Host, 101 tests, about 9 s.**
+- **Host, 121 tests, about 9 s.**
   - Meshtastic: the header read field by field at values that show a misplaced byte or bit, hops, relayed copies counted once, the fewest hops kept, impossible senders refused, the table's eviction; on the chip model, hearing a Meshtastic node only on a visit, the chip set as Meshtastic sets its radio and put back after, deaf to Reticulum while away, a queued packet held until the visit ends, repeated visits, a damaged frame, and no visits unless asked.
   - LoRa: RNode's frame split and reassembly, including its odd cases, cross-checked both ways against a peer written separately; bitrate and preamble against RNode's formulas; chip set-up as RNode does it; send and receive of one- and two-frame packets; waiting for a frame already on the air; collisions; other channels; a full queue; no chip at all.
   - Power: handshake ordering, debounce, timeouts, reboot with the switch off, a reset expander, USB. The expander's other outputs (charge-off, card power) can't move the hold, survive a glitch restore, and stay put when the hold drops.
   - DNS: answers, every name, AAAA and other opcodes, responses never answered, eight kinds of malformed packet, and 20,000 random or mangled packets.
-  - Lights and button: light patterns, button debounce.
+  - Lights and button: light patterns, the average current of the ones that can last for days, the UI task never sleeping through a change, button debounce.
   - Battery: INA228 calibration and sign handling, no reading passed off as new before the chip has one, charger decoding.
   - Low battery: stopping on a flat cell but not on a dip, not on USB, starting only once it has recovered, and a stop voltage checked against the charger's own limit, worked out from design.py.
+  - Relay profile: up under a visitor and long enough after a press, off when nobody comes, a page load's pauses teaching nothing, months of quiet, the clock wrapping, and 20,000 random steps in which nobody ever finds it off while using it.
   - Optimizer: cost formula, break-even presets, learning, tracking a change, the guard against an adversary, save and load, damaged state.
 - **Optimizer evaluation, 4 tests, about 2 s.** A cut-down `optim_eval` run that fails if the learner stops paying its way or the guard stops containing it.
 - **Reticulum on the chip, 2 tests, about 5 s.** The firmware's selftest in QEMU matches Python RNS on 14 checks, and the stamp it mines is handed to Python RNS to confirm when `RNSGW_RNS_PYTHON` names a Python with RNS 1.6 (e.g. `wsl -e /home/you/rnsgw-interop/venv/bin/python`); without it that last step skips.
@@ -115,7 +116,11 @@ py -3.13 -m pytest ..\sim
   - A visitor (`booth/test/talk.mjs`) gets Mesh Echo replayed at 3 hops, messages it through the firmware and rnsd, and gets the verified echo over a link. The peer validates the visitor's signature, so the visitor's announce crossed the box too.
 
   3 of 3 consecutive runs passed after patch 0006; before it, the replay failed whenever the visitor arrived soon after the peer's announce.
-- **Emulator, 20 tests plus 1 expected failure, about a minute and a half.** The real firmware in QEMU:
+- **Many visitors at once, 5 tests, about a minute and a half** (`../sim/test_visitors.py`): a quiet visitor keeps their place while 30 other connections load pages, three phones loading pages at once are all served with every connection taken, a burst of 64 packets arrives whole and in order (with the server idle, and stuck on a slow phone), and a visitor who vanished costs the others nothing. All but the idle burst fail on the firmware from before `visitors.c`.
+- **The relay profile, 4 tests, about a minute and a quarter** (`../sim/test_relay.py`): the box goes off the air after 10 s of quiet (a test option; minutes in real life) and a press brings it back within 3 s, a visitor with the page open keeps it up, a phone's connection checks don't, and what it learned survives switching off.
+- **Emulator, 22 tests plus 1 expected failure, about a minute and three quarters.** The real firmware in QEMU:
+  - The Power light holds steady for 10 s after switching on, then blips, and a press brings it back.
+  - An emulator that can't start says why at once, instead of the test waiting two minutes for a silent box.
   - Boot takes the hold.
   - With visits shortened to 3 s every 10 s by a test option, the box hears two Meshtastic nodes on LongFast, one directly and one relayed from two hops out, reports them on `/status`, and is back on its own channel and hearing Python RNS announces afterwards.
   - Two announces from Python RNS, sent by an RNode-style peer on the simulated air (one frame, and two), go back out over LoRa as transport: HEADER_2, one hop, the box's identity, the rest byte-identical. The front end is on transmit only while transmitting.
@@ -190,13 +195,18 @@ Upstream status (2026-12-09): 0001 is upstream issue [74](https://github.com/att
 
 ## The booth and the transport node
 
-`gw_node.cpp` runs Reticulum's transport node in one task, which owns the whole stack because microReticulum isn't thread-safe. The web server's task only queues work for it, and the node hands packets back through `httpd_ws_send_data_async`.
+`gw_node.cpp` runs Reticulum's transport node in one task, which owns the whole stack because microReticulum isn't thread-safe. The web server's task only queues work for it, and the node hands packets back through a queue in `visitors.c`.
 
 - **One interface per visitor.** Each booth WebSocket becomes an interface of its own, the way Python's `TCPServerInterface` spawns one per client. Transport then sends a packet only to the visitor it's for, rather than to everyone at the booth. They're in gateway mode, so the box goes looking for paths its visitors ask about.
 - **Announce replay.** RNS 1.6 passes on one announce per address per hour, so a visitor who walks up would usually see nobody. The node remembers the last 64 destinations it heard (up to 6 hours old). When a visitor connects, it calls the stack's own path-request answer for each one still in the path table, which resends the cached announce to that visitor alone. It skips destinations whose path has gone, because asking would send path requests out over every other interface, LoRa included.
+- **One phone can't hold up the rest.** One web server serves every phone, one at a time, and ESP-IDF's defaults let a single phone stop it. `visitors.c` fixes three cases, each shown first on the firmware without it:
+  - *Someone walks out of range with the page open.* Their connection still looks alive but takes nothing, and every packet for them held the server up. The status page took 14.9 s, and they were never let go. Now the first packet waits a quarter of a second at most, later ones are dropped, and after 10 s the box hangs up. The status page's worst was 0.24 s. With nothing being sent to them, TCP keepalive finds them after a minute and a half.
+  - *A page going to a slow phone.* The server did nothing else meanwhile, and other tasks can leave it only six jobs. Of 64 packets sent to a visitor then, none had arrived after 8 s. Now the visitors' packets go out while the page waits.
+  - *A full house.* With every connection in use the server closes the one idle longest, which was the visitor quietly waiting for a reply. Now visitors keep their place, and the connections browsers leave open after loading a page go first. It keeps 16 connections instead of 12.
+  - *Throwing out the newcomer.* To clear a seat, ESP-IDF's server leaves itself a message, sometimes two, and by the second one the newcomer is sitting there. With three phones loading pages at once, 2 to 5 of every 600 got nothing. `CONFIG_HTTPD_QUEUE_WORK_BLOCKING` makes it clear the seat on the spot, and `visitors.c` hangs up without leaving messages either.
 - **The uplink.** A TCP client that speaks Python RNS's `TCPInterface` framing (HDLC), reconnecting every 5 s. In the emulator this is how the box reaches a real Python RNS mesh: `sdkconfig.qemu` points it at `10.0.2.2:42420`, the PC as QEMU sees it. Off in the hardware build (`CONFIG_GW_UPLINK_HOST` empty).
 - **The identity** is made once and kept in a flash partition of its own (`ident`). The settings partition is erased when it can't be read, so the box can still run, and that used to take the identity with it: everyone's paths through the box would have led nowhere. The `ident` partition is never erased. If it can't be read, the box runs on a temporary identity and says so on the console. Nothing else survives a reboot yet: the stack is given microStore's no-op filesystem and keeps its tables in RAM, so paths are relearned after a restart.
-- **The page** is served gzipped from flash with an ETag, so a returning visitor gets a 304. Unknown URLs redirect to `/`, which is what phones need to show a captive portal. 118 KB of page is 42 KB gzipped, and the whole firmware grew from 614 KB to 912 KB with the node, the web server and the page (41% of the app partition still free).
+- **The page** is served gzipped from flash with an ETag, so a returning visitor gets a 304. Its scripts are good for a minute without asking again, because each of a phone's stamp workers loads three of them: loading the page and minting an address is 20 requests, where it was 44. Unknown URLs redirect to `/`, which is what phones need to show a captive portal. 128 KB of page is 46 KB gzipped, and the whole firmware grew from 614 KB to 912 KB with the node, the web server and the page (41% of the app partition still free).
 - **The box's own destinations aren't announced yet** (probe, remote management): each announce stamp takes minutes to mine on this chip, and nothing needs them so far.
 
 Two things learned on the way:
@@ -224,7 +234,24 @@ Results with the assumed energy costs (VERIFY on the board):
 - **The learner adds 13–18% over that preset when misses are cheap (10 J)**, closing 83–99% of the gap to the hindsight ceiling.
 - **At 50–200 J the preset is already within about 1–2% of the ceiling.** The learner lands between −0.4% and +2.2% there, held in check by the guard.
 
-What's not done: the access point exists now but stays on all the time, so nothing calls the optimizer on the chip yet. It compiles into both builds, and wiring it to switch the access point (with the state saved in NVS) is part of the power phase.
+### On the box: the relay profile
+
+The access point is the box's biggest load. By Heltec's own figures the board takes 170 mA with it on and 75 mA with only LoRa listening, so a day with it always on is about 4.1 Ah, more than one 18650 holds. There are two profiles, picked when the firmware is built:
+
+- **Gateway** (`build.py hw`): WiFi is always up, for mains power or a big panel.
+- **Relay** (`build.py relay`): WiFi goes off when nobody uses the booth, and LoRa keeps listening. The booth button brings it back.
+
+How relay decides (`gw_core/gw_relay.c`, run by `main/wifi.c`):
+
+- **In use** means a visitor has the page open (their WebSocket), someone loads a page, or a phone joins. The connection checks a phone in a pocket sends all day don't count.
+- **After the last use** it waits as long as the optimizer says, at first the break-even preset. `GW_WIFI_MISS_J` sets how much a visitor finding it off matters: the default of 50 J starts at 3 minutes, 10 J at 30 s, 200 J at 15 minutes.
+- **After a press, or switching on,** it stays up for at least 3 minutes (`GW_WIFI_HOLD_S`), so there's time to find the network and open the page.
+- **What it learns** is saved when the box is switched off, and otherwise every 6 hours at most, to spare the flash. The box has no clock yet, so it learns one pattern for the whole day rather than one per 4-hour block.
+- **While WiFi is off a phone can't see the booth at all**, so a relay box needs a sign that says to press the button. The uplink goes over WiFi too, so a box with one should stay on gateway.
+
+In both profiles the CPU runs at 160 MHz when there's work and 80 when there isn't, which by the ESP32-S3 datasheet takes an idle chip from 27.6 mA to 22.0. In the emulator it's at 80 MHz 83% of the time in the first 40 seconds, starting up included. Light sleep would save far more in relay, but the radio's interrupt line and the node are still polled 100 times a second; that's worth changing once there's a board to measure.
+
+Not run on a board: QEMU has no WiFi, so there the emulated network goes deaf instead, and `esp_wifi_stop()` and `esp_wifi_start()` themselves are untested.
 
 ## A hardware question the emulator raised, answered
 

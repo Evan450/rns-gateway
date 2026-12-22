@@ -793,7 +793,7 @@
 				)
 			)
 		)
-		(property "Note" "Power: on: running. Fast blink: shutting down after the power switch went off."
+		(property "Note" "Power: a blip every 4 s: running. On: the same, for 10 s after switching on or pressing the button. Fast blink: shutting down after the power switch went off."
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -3273,7 +3273,7 @@
 				)
 			)
 		)
-		(property "Note" "Fault: on: something needs attention (cold lockout, radio error, failed check)."
+		(property "Note" "Fault: blink every second: something needs attention (cold lockout, radio error, failed check)."
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -3492,7 +3492,7 @@
 				)
 			)
 		)
-		(property "Note" "Battery: on: charging. Slow blink: battery low. Off: neither."
+		(property "Note" "Battery: on: charging. Blink every second: battery low. Off: neither."
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)

@@ -227,6 +227,8 @@ def test_the_page_comes_from_flash_gzipped_and_revalidates(rig):
     r, body = get(sim, "/rns/client.js?v=1")
     assert r.status == 200 and r.getheader("Content-Type").startswith("text/javascript")
     assert gzip.decompress(body) == (BOOTH / "web" / "rns" / "client.js").read_bytes()
+    # and a phone's stamp workers don't each ask for them again
+    assert r.getheader("Cache-Control") == "max-age=60"
 
 
 def test_unknown_paths_and_portal_probes_go_to_the_booth(rig):

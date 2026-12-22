@@ -38,7 +38,10 @@ The page keeps its own announces under that rate: on joining, reconnecting and r
 - `web/rns/`: the protocol, as plain ES modules with no dependencies and no build step.
   - `crypto.js` picks a backend. Browsers only expose WebCrypto on HTTPS or localhost, and the box serves plain HTTP, so **on the real box the pure-JS backend in `purecrypto.js` does all the cryptography**. WebCrypto is used wherever the origin allows it.
   - `purecrypto.js`: X25519, Ed25519, SHA-512, AES-256-CBC, HMAC and HKDF written from the RFCs. About 5 ms per signature and 3 ms per key agreement on a desktop.
-  - `sha256.js` + `stamps.js` + `stamp-worker.js`: stamp mining in Web Workers. An announce needs a cost-25 stamp, which takes about 10 s on average on one desktop thread and longer on a phone. Mining starts at page load, because the stamp doesn't depend on the display name.
+  - `stamps.js`, `stamp-worker.js`, `sha256-simd.js` and `sha256.js`: stamp mining.
+    - *The big one.* A visitor can't message anyone until their announce has a cost-25 stamp, 33 million tries on average. Mining starts at page load, because the stamp doesn't depend on the display name, and spreads over Web Workers, one per core.
+    - *Four tries at a time.* `sha256-simd.js` writes a WebAssembly function for the stamp at hand, with everything that doesn't change from try to try worked out beforehand. On one desktop thread that's 18 million tries a second against 3.1 million for the plain JavaScript in `sha256.js`: 1.9 s on average for the big stamp instead of 10.7 s. In Chromium on a 20-core PC with 8 workers, six of them took 0.12–0.83 s. Not timed on a phone yet. Browsers without WebAssembly vectors (Safari before 16.4) use the JavaScript.
+    - *The small ones* (paths, links, most messages) take milliseconds, so they run on the page's own thread. A worker costs the box three requests, and eight of them for every small stamp was more than loading the page.
   - `packet.js`, `announce.js`, `identity.js`, `link.js`, `lxmf.js`, `msgpack.js`, `bytes.js`: the wire formats.
   - `client.js`: `BoothClient`, which ties it together and emits `peer`, `message`, `status` and `refused` events.
 - `dev/`: tools to run the booth without the hardware.
@@ -56,7 +59,8 @@ node --test --test-concurrency=1 test/e2e.test.mjs
 
 Name the files: on Windows, `node --test test/` fails without running anything.
 
-- `core.test.mjs` checks every format and primitive against the vectors from Python RNS. The crypto-dependent tests run twice, once per backend.
+- `core.test.mjs` checks every format and primitive against the vectors from Python RNS. The crypto-dependent tests run twice, once per backend. The fast stamp miner has to find exactly the stamps plain SHA-256 finds, at every material length up to 130 bytes.
+- `bench_mine.mjs` isn't a test: `node test/bench_mine.mjs` prints both miners' speed.
 - `mesht.test.mjs` checks the Meshtastic line for every state the box can report, and for odd numbers.
 - `purecrypto.test.mjs` checks the pure-JS crypto against the RFC 7748 and RFC 8032 vectors and against Node's OpenSSL on random inputs.
 - `e2e.test.mjs` needs WSL with RNS and LXMF in `~/mr/venv`. It starts `mesh.sh`, has a booth client message the Python peer through the transport node, and waits for the verified echo, both over a link and as single packets, and with each crypto backend. About two minutes.

@@ -10,7 +10,9 @@ import { pack, unpack } from "../web/rns/msgpack.js";
 import { Identity, nameHash, destinationHash, plainDestinationHash } from "../web/rns/identity.js";
 import * as P from "../web/rns/packet.js";
 import { readAnnounce } from "../web/rns/announce.js";
-import { TAB, targetFromCost, stampValid, mine } from "../web/rns/stamps.js";
+import { TAB, targetFromCost, targetWords, stampValid, mine, PR_COST, LR_COST, DESTINATION_VALUE } from "../web/rns/stamps.js";
+import { sha256, StampMiner } from "../web/rns/sha256.js";
+import { SimdMiner, newMiner } from "../web/rns/sha256-simd.js";
 
 const V = JSON.parse(readFileSync(new URL("./vectors.json", import.meta.url)));
 
@@ -41,6 +43,78 @@ test("a stamp mined here is valid by the same rule", async () => {
   const s = await mine(material, 12, { workers: 0 });
   assert.equal(s.length, 14);
   assert.ok(stampValid(s, 12, material));
+});
+
+// What the fast miner may get wrong depends on where the counter falls in a
+// block and how many blocks follow it, so every length up to two blocks is tried.
+test("the fast miner finds exactly the stamps plain SHA-256 finds, at every length", () => {
+  const TRIES = 4096, COST = 9, seed = Uint8Array.from({ length: 14 }, (_, i) => 17 * i + 3);
+  const target = targetWords(COST);
+  let found = 0;
+  for (let mlen = 0; mlen <= 130; mlen++) {
+    const material = sha256(Uint8Array.of(mlen));
+    const m = new Uint8Array(mlen).map((_, i) => material[i % 32] ^ i);
+    const at = ((mlen + 14) & ~3) - 4 - mlen;        // the stamp's last whole word counts from 0
+    const want = [];
+    for (let v = 0; v < TRIES; v++) {
+      const s = seed.slice();
+      new DataView(s.buffer).setUint32(at, v);
+      if (stampValid(s, COST, m)) want.push(hex(s));
+    }
+    const got = [];
+    const miner = new SimdMiner(m, 14, target, seed);
+    for (let v = 0; v < TRIES; v += 4) {             // one group of four at a time; it reports the first in each
+      miner.count = v;
+      const s = miner.run(4);
+      if (s) got.push(hex(s));
+    }
+    const firsts = want.filter((s, i) => {
+      const n = (x) => new DataView(unhex(x).buffer).getUint32(at) >>> 2;
+      return i === 0 || n(want[i - 1]) !== n(s);
+    });
+    assert.deepEqual(got, firsts, `material of ${mlen} bytes`);
+    found += got.length;
+  }
+  assert.ok(found > 500, `only ${found} stamps to compare`);
+});
+
+test("a small stamp doesn't start workers, which would each ask the box for their files", async () => {
+  globalThis.Worker = class { constructor() { throw new Error("started a worker"); } };
+  try {
+    const material = new Uint8Array(32).fill(5);
+    for (const [cost, stampLen] of [[PR_COST, 14], [LR_COST, 14], [8, 32]])   // a path, a link, a message
+      assert.ok(stampValid(await mine(material, cost, { stampLen, workers: 4 }), cost, material));
+    await assert.rejects(mine(material, DESTINATION_VALUE, { workers: 4 }), /started a worker/);
+  } finally {
+    delete globalThis.Worker;
+  }
+});
+
+test("the fast miner keeps going until it wins, and doesn't repeat itself", () => {
+  const material = new Uint8Array(80).fill(7), target = targetWords(16);
+  const miner = newMiner(material, 14, target, new Uint8Array(14));
+  assert.ok(miner instanceof SimdMiner);
+  const won = new Set();
+  for (let i = 0; i < 100 && won.size < 5; i++) {
+    const s = miner.run(50001);                      // not a multiple of four on purpose
+    if (!s) continue;
+    assert.ok(stampValid(s, 16, material));
+    assert.ok(!won.has(hex(s)));
+    won.add(hex(s));
+  }
+  assert.equal(won.size, 5);
+});
+
+test("a browser without WebAssembly vectors still mines", () => {
+  const { Module } = WebAssembly;
+  WebAssembly.Module = function () { throw new WebAssembly.CompileError("invalid value type 0x7b"); };
+  try {
+    const miner = newMiner(new Uint8Array(32), 14, targetWords(10), new Uint8Array(14));
+    assert.ok(miner instanceof StampMiner);
+    assert.ok(stampValid(miner.run(200000), 10, new Uint8Array(32)));
+  } finally {
+    WebAssembly.Module = Module;
+  }
 });
 
 test("msgpack encodes exactly as umsgpack", () => {

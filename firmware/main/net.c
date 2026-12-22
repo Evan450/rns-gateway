@@ -7,7 +7,7 @@
 // Everything above that - the web server, the DNS - is the same code.
 //
 // One web server does everything:
-//   /ws        the booth's WebSocket: one Reticulum packet per binary message
+//   /ws        the booth's WebSocket: one Reticulum packet per binary message (visitors.c)
 //   /status    the box's health, as JSON
 //   /<file>    the booth page, gzipped in flash (booth_files.c, from pack_booth.py)
 //   anything else redirects to /
@@ -17,6 +17,7 @@
 // answers every name with the box (gw_dns.c), so the phone's connectivity
 // check lands on the web server, gets a redirect instead of the answer it
 // expected, and the phone opens the booth page as a sign-in sheet.
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +36,7 @@
 #include "gw_app.h"
 #include "gw_dns.h"
 #include "gw_node.h"
+#include "visitors.h"
 #if CONFIG_ETH_USE_OPENETH
 #include "esp_eth.h"
 #include "esp_eth_mac_openeth.h"
@@ -66,6 +68,7 @@ static const gw_booth_file_t *find_file(const char *uri)
 
 static esp_err_t page_get(httpd_req_t *req)
 {
+    gw_visitors_keep_seats(req->handle);
     const gw_booth_file_t *f = find_file(req->uri);
     if (!f) {
         // Unknown paths (including the probes phones send to detect a
@@ -76,11 +79,13 @@ static esp_err_t page_get(httpd_req_t *req)
         httpd_resp_set_hdr(req, "Cache-Control", "no-store");
         return httpd_resp_send(req, NULL, 0);
     }
+    gw_net_use();   // not for the probes above: a phone in a pocket sends those all day
     char inm[24];
     httpd_resp_set_hdr(req, "ETag", f->etag);
     // no-cache means "check first": a returning visitor revalidates and gets
-    // a 304, so a firmware update with a new page is picked up at once
-    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    // a 304. The page's scripts are good for a minute without asking, because
+    // minting an address starts a worker per core and each loads three of them.
+    httpd_resp_set_hdr(req, "Cache-Control", !strcmp(f->path, "/index.html") ? "no-cache" : "max-age=60");
     if (httpd_req_get_hdr_value_str(req, "If-None-Match", inm, sizeof inm) == ESP_OK && !strcmp(inm, f->etag)) {
         httpd_resp_set_status(req, "304 Not Modified");
         return httpd_resp_send(req, NULL, 0);
@@ -92,63 +97,20 @@ static esp_err_t page_get(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)f->gz, f->len);
 }
 
-// ---- the booth's WebSocket -------------------------------------------------------------------
+// ---- connections (the booth's WebSocket is in visitors.c) --------------------------------------
 
-#define WS_MAX 1100   // no Reticulum packet is bigger: anything over it isn't a booth client
-
-// ESP-IDF 6 doesn't call the URI handler for the handshake (older examples
-// say it does, with method GET); a visitor arriving is this callback.
-static esp_err_t ws_opened(httpd_req_t *req)
+static esp_err_t sock_opened(httpd_handle_t hd, int fd)
 {
-    if (!gw_booth_open(httpd_req_to_sockfd(req))) {
-        ESP_LOGW(TAG, "NET booth: node not ready, refusing a visitor");
-        return ESP_FAIL;   // closes the socket
-    }
-    return ESP_OK;
+    gw_visitors_keep_seats(hd);
+    return httpd_sess_set_send_override(hd, fd, gw_visitors_send);
 }
 
-static esp_err_t ws_handler(httpd_req_t *req)
-{
-    int fd = httpd_req_to_sockfd(req);
-    httpd_ws_frame_t frame = {0};
-    esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);   // length first
-    if (err != ESP_OK) return err;
-    if (frame.len > WS_MAX) return ESP_FAIL;
-    uint8_t buf[WS_MAX];
-    frame.payload = buf;
-    if (frame.len && (err = httpd_ws_recv_frame(req, &frame, frame.len)) != ESP_OK) return err;
-    if (frame.type == HTTPD_WS_TYPE_BINARY && frame.len) gw_booth_packet(fd, buf, frame.len);
-    return ESP_OK;
-}
-
-static void ws_sent(esp_err_t err, int socket, void *arg)
-{
-    (void)err;
-    (void)socket;
-    free(arg);   // the payload: the server copies the frame header but not this
-}
-
-bool gw_net_booth_send(int client, const uint8_t *data, size_t len)
-{
-    httpd_handle_t h = s_http;
-    if (!h || httpd_ws_get_fd_info(h, client) != HTTPD_WS_CLIENT_WEBSOCKET) return false;
-    uint8_t *copy = malloc(len);
-    if (!copy) return false;
-    memcpy(copy, data, len);
-    httpd_ws_frame_t frame = {.type = HTTPD_WS_TYPE_BINARY, .payload = copy, .len = len, .final = true};
-    if (httpd_ws_send_data_async(h, client, &frame, ws_sent, copy) != ESP_OK) {
-        free(copy);
-        return false;
-    }
-    return true;
-}
-
-// Every socket the server closes passes through here, booth or not; the node
-// ignores the ones that weren't visitors. Setting close_fn means closing is ours.
+// Every socket the server closes passes through here, booth or not. Setting
+// close_fn means closing is ours.
 static void sock_closed(httpd_handle_t hd, int fd)
 {
     (void)hd;
-    gw_booth_close(fd);
+    gw_visitors_closed(fd);
     close(fd);
 }
 
@@ -156,6 +118,7 @@ static void sock_closed(httpd_handle_t hd, int fd)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
+    gw_visitors_keep_seats(req->handle);
     gw_activity();
     gw_status_t s;
     gw_status_get(&s);
@@ -172,8 +135,13 @@ static esp_err_t status_get(httpd_req_t *req)
         n += snprintf(body + n, sizeof body - n,
                       ",\"battery_v\":%.3f,\"current_a\":%.5f,\"charge_c\":%.3f,\"die_c\":%.2f",
                       s.ina.vbus_v, s.ina.current_a, s.ina.charge_c, s.ina.die_c);
-    n += snprintf(body + n, sizeof body - n, ",\"net\":{\"dns_answered\":%u,\"stations\":%d}",
-                  s_dns_answered, gw_net_stations());
+    unsigned dropped, gone, offs;
+    gw_visitors_counts(&dropped, &gone);
+    bool relay = gw_wifi_managed(&offs);
+    n += snprintf(body + n, sizeof body - n,
+                  ",\"net\":{\"dns_answered\":%u,\"stations\":%d,\"booth_dropped\":%u,\"booth_gone\":%u,"
+                  "\"profile\":\"%s\",\"wifi_offs\":%u}",
+                  s_dns_answered, gw_net_stations(), dropped, gone, relay ? "relay" : "gateway", offs);
     gw_sd_status_t sd;
     gw_sd_status(&sd);
     n += snprintf(body + n, sizeof body - n,
@@ -219,9 +187,15 @@ static void start_http(void)
     if (s_http || s_stopped) return;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.uri_match_fn = httpd_uri_match_wildcard;
-    cfg.max_open_sockets = 12;     // the server keeps 3 more for itself; CONFIG_LWIP_MAX_SOCKETS is 20
+    cfg.max_open_sockets = GW_WEB_SOCKETS;
     cfg.lru_purge_enable = true;   // when full, the longest-idle connection makes room
+    cfg.open_fn = sock_opened;
     cfg.close_fn = sock_closed;
+    // A phone that left without a word is found after a minute and a half of silence
+    cfg.keep_alive_enable = true;
+    cfg.keep_alive_idle = 60;
+    cfg.keep_alive_interval = 10;
+    cfg.keep_alive_count = 3;
     cfg.max_uri_handlers = 4;
     cfg.stack_size = 6144;         // the WebSocket handler keeps a packet buffer on it
     if (httpd_start(&s_http, &cfg) != ESP_OK) {
@@ -229,11 +203,9 @@ static void start_http(void)
         return;
     }
     // Matched in this order, so the catch-all goes last
-    httpd_uri_t ws = {.uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
-                      .ws_post_handshake_cb = ws_opened};
+    gw_visitors_start(s_http);
     httpd_uri_t status = {.uri = "/status", .method = HTTP_GET, .handler = status_get};
     httpd_uri_t page = {.uri = "/*", .method = HTTP_GET, .handler = page_get};
-    httpd_register_uri_handler(s_http, &ws);
     httpd_register_uri_handler(s_http, &status);
     httpd_register_uri_handler(s_http, &page);
     ESP_LOGI(TAG, "NET booth page: %u files, %u bytes before gzip", gw_booth_nfiles, gw_booth_raw_bytes);
@@ -278,9 +250,36 @@ static void start_dns(void)
 
 // ---- the link underneath ------------------------------------------------------------------------
 
+static atomic_uint s_uses;
+
+void gw_net_use(void) { atomic_fetch_add(&s_uses, 1); }
+
+bool gw_net_used(void)
+{
+    static unsigned seen;   // only the relay profile's task asks
+    unsigned now = atomic_load(&s_uses);
+    bool used = now != seen || gw_visitors_count() > 0;
+    seen = now;
+    return used;
+}
+
 #if CONFIG_ETH_USE_OPENETH
 
+static volatile bool s_deaf;
+
 int gw_net_stations(void) { return -1; }   // no access point in the emulator
+
+// In place of WiFi going off, the box stops hearing. Stopping Ethernet itself
+// won't do: after a restart, ESP-IDF's driver for QEMU's network card waits on
+// the wrong receive buffer.
+void gw_net_wifi(bool up) { s_deaf = !up; }
+
+static esp_err_t from_eth(esp_eth_handle_t eth, uint8_t *frame, uint32_t len, void *netif)
+{
+    if (!s_deaf) return esp_netif_receive(netif, frame, len, NULL);
+    free(frame);
+    return ESP_OK;
+}
 
 static void got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -303,11 +302,21 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (id == WIFI_EVENT_AP_STACONNECTED) {
         s_stations++;
+        gw_net_use();
         ESP_LOGI(TAG, "NET wifi join stations=%d", s_stations);
     } else if (id == WIFI_EVENT_AP_STADISCONNECTED) {
         if (s_stations > 0) s_stations--;
         ESP_LOGI(TAG, "NET wifi leave stations=%d", s_stations);
+    } else if (id == WIFI_EVENT_AP_STOP) {
+        s_stations = 0;
     }
+}
+
+void gw_net_wifi(bool up)
+{
+    if (s_stopped || !s_ap) return;
+    esp_err_t err = up ? esp_wifi_start() : esp_wifi_stop();   // its settings stay
+    if (err) ESP_LOGE(TAG, "NET wifi %s failed (%s)", up ? "start" : "stop", esp_err_to_name(err));
 }
 
 static void start_ap(void)
@@ -372,6 +381,7 @@ void gw_net_start(void)
     ESP_ERROR_CHECK(esp_eth_driver_install(&cfg, &eth));
     ESP_ERROR_CHECK(esp_netif_attach(netif, esp_eth_new_netif_glue(eth)));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, got_ip, NULL));
+    ESP_ERROR_CHECK(esp_eth_update_input_path(eth, from_eth, netif));
     ESP_ERROR_CHECK(esp_eth_start(eth));
 #else
     ESP_ERROR_CHECK(esp_netif_init());
@@ -383,6 +393,7 @@ void gw_net_start(void)
 void gw_net_stop(void)
 {
     s_stopped = true;
+    gw_visitors_stop();
     if (s_http) {
         httpd_stop(s_http);
         s_http = NULL;

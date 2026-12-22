@@ -1,10 +1,11 @@
 # build.py - build the firmware for QEMU or for the real board.
 # Copyright (C) 2026 Discover! Interactive. GPL-3.0-or-later.
-"""Usage:  python build.py qemu|hw [--clean]
+"""Usage:  python build.py qemu|hw|relay [--clean]
 
 qemu  the emulator build: simulated board over UART1, OpenETH, test hooks.
       Also writes build-qemu/flash.bin and qemu_efuse.bin for sim/run_qemu.py.
 hw    the Heltec build. It compiles; nothing has run it on a board yet.
+relay the same with WiFi off when nobody uses the booth (sdkconfig.relay).
 
 Needs ESP-IDF v6.1.1 (IDF_PATH, default ~/esp/esp-idf-v6.1.1) with its tools
 installed: idf_tools.py install --targets=esp32s3 required qemu-xtensa, then
@@ -30,6 +31,7 @@ IDF = Path(os.environ.get("IDF_PATH") or Path.home() / "esp" / "esp-idf-v6.1.1")
 CONFIGS = {
     "qemu": ("build-qemu", "sdkconfig.defaults;sdkconfig.qemu"),
     "hw": ("build-hw", "sdkconfig.defaults"),
+    "relay": ("build-relay", "sdkconfig.defaults;sdkconfig.relay"),
 }
 FLASH_SIZE = "16MB"
 

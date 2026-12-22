@@ -38,15 +38,54 @@ def watch_lights(sim, seconds):
     return seen_on, seen_off
 
 
+def test_an_emulator_that_wont_start_says_why(make_sim, monkeypatch):
+    """QEMU used to be started again and again with the port it couldn't have,
+    and the test waited two minutes to report that the box had said nothing."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as taken:
+        taken.bind(("127.0.0.1", 0))
+        monkeypatch.setattr("boardsim.free_port", lambda kind=None: taken.getsockname()[1])
+        sim = make_sim()
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError, match="host forwarding"):
+            sim.wait_for(r"gw: BOOT", timeout=20)
+        assert time.monotonic() - t0 < 10
+
+
 def test_boot_takes_the_hold_and_lights_power(make_sim):
     sim = make_sim()
     boot(sim)
     sim.wait_for(r"gw: POWER start running \(ok\)")
     assert sim.board.hold and sim.board.rail_on
     time.sleep(0.3)                    # the UI task's first pass lights it
+    sim.wait_for(r"gw: CPU 160 MHz, 80 when idle")
     on, off = watch_lights(sim, 1.0)
-    assert on[0] and not off[0]    # Power steady
+    assert on[0] and not off[0]    # Power steady, for whoever switched it on
     assert not on[3]               # no Fault
+
+
+def test_power_settles_to_a_blip_until_someone_presses_the_button(make_sim):
+    """A steady light is a tenth of what the box runs on with its WiFi off."""
+    sim = make_sim()
+    boot(sim)
+    sim.wait_for(r"gw: POWER start running \(ok\)")
+    time.sleep(11)                     # it holds steady for 10 s
+    lit = samples = 0
+    on = [False] * 4
+    end = time.monotonic() + 8.5       # two blips
+    while time.monotonic() < end:
+        now = sim.board.lit()
+        on = [a or b for a, b in zip(on, now)]
+        lit += now[0]
+        samples += 1
+        time.sleep(0.005)
+    assert on == [True, False, False, False]
+    assert lit / samples < 0.05        # 1% by design; the emulator's clock is looser
+    sim.set(button=True)
+    sim.wait_for(r"gw: BUTTON press n=1")
+    sim.set(button=False)
+    time.sleep(0.3)
+    on, off = watch_lights(sim, 1.0)
+    assert on[0] and not off[0]
 
 
 def test_switch_off_shuts_down_cleanly_and_the_next_boot_knows(make_sim):
@@ -143,8 +182,8 @@ def test_a_reset_power_controller_gets_its_hold_back(make_sim):
     assert not sim.board.hold
     sim.wait_for(r"gw: POWER hold was lost \(controller reset\): restored, 1 so far")
     assert sim.board.hold
-    on, _ = watch_lights(sim, 0.5)
-    assert on[3]                       # Fault stays on so someone notices
+    on, off = watch_lights(sim, 2.2)
+    assert on[3] and off[3]            # Fault keeps blinking so someone notices
 
 
 def test_battery_telemetry_matches_the_model(make_sim):
@@ -176,8 +215,8 @@ def test_battery_light_follows_charging_and_low_battery(make_sim):
     mark = sim.mark()
     sim.set(stat1_high=False, stat2_high=False)   # impossible on a working charger
     sim.wait_for(r"chg=invalid", since=mark)
-    time.sleep(0.2)
-    assert sim.board.lit()[3]
+    on, off = watch_lights(sim, 2.2)
+    assert on[3] and off[3]
 
 
 def asleep(sim, since=0):

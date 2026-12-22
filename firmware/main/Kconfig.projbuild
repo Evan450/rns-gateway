@@ -23,6 +23,46 @@ menu "RNS gateway"
             misbehave, such as hanging in the middle of a shutdown so the
             watchdog has to deal with it.
 
+    choice GW_PROFILE
+        prompt "Power profile"
+        default GW_PROFILE_GATEWAY
+        help
+            The access point is the box's biggest load: by Heltec's own
+            figures the board takes 170 mA with it on and 75 mA with only
+            LoRa listening.
+
+        config GW_PROFILE_GATEWAY
+            bool "Gateway: the booth's WiFi is always up"
+            help
+                For mains power or a big panel, and whenever the uplink
+                goes over the booth's WiFi.
+        config GW_PROFILE_RELAY
+            bool "Relay: WiFi goes off when nobody uses the booth"
+            help
+                LoRa keeps listening. The booth button brings WiFi back.
+                How long it waits after the last visitor is learned
+                (gw_optim.h). Phones in the area can't see the network
+                while it's off, so the box needs a sign that says to press
+                the button.
+    endchoice
+
+    config GW_WIFI_HOLD_S
+        int "Relay: seconds WiFi stays up after a button press"
+        default 180
+        range 30 3600
+        help
+            Time to find the network on a phone and open the page. Also
+            applies after switching on.
+    config GW_WIFI_MISS_J
+        int "Relay: energy worth spending so a visitor finds WiFi on (J)"
+        default 50
+        range 1 1000
+        help
+            A judgement, not a measurement. Higher keeps WiFi up longer
+            for the next visitor; lower saves more. 50 starts it at 3
+            minutes after the last use, 10 at 30 seconds, 200 at 15
+            minutes, and it learns from there.
+
     config GW_PIN_SDA
         int "I2C SDA (GNSS port pin 5, TX_GPS)"
         default 39
@@ -68,7 +108,8 @@ menu "RNS gateway"
         range 1 10
         help
             Each booth visitor holds a WebSocket, and the web server keeps
-            at most 12 sockets open (it drops the longest-idle one when full).
+            at most 16 connections open. When they're all in use it closes
+            the longest-idle one that isn't a visitor's (visitors.c).
 
     config GW_LORA_FREQ_HZ
         int "LoRa frequency (Hz), 0 for radio off"

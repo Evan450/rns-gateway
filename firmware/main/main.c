@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
@@ -67,7 +68,7 @@ void gw_status_get(gw_status_t *out)
 void gw_activity(void)
 {
     lock();
-    gw_lights_flash(&s_lights, GW_LIGHT_ACTIVITY, gw_now_ms(), 150);
+    gw_lights_flash(&s_lights, GW_LIGHT_ACTIVITY, gw_now_ms(), 100);   // short, but longer than UI_POLL_MS or it could be missed
     s_status.requests++;
     unlock();
 }
@@ -174,6 +175,7 @@ static void sleep_if_flat(void)
 static void stop_for_flat_battery(void)
 {
     ESP_LOGW(TAG, "LOWBATT under %.2f V: closing everything", GW_LOWBATT_STOP_V);
+    gw_wifi_save();
     gw_net_stop();
     gw_sd_stop();
     record_run(RUN_FLAT_BATTERY);
@@ -206,6 +208,7 @@ static bool prepare_shutdown(void *ctx, uint32_t ms)
     switch (step) {
     case 0:
         ESP_LOGI(TAG, "SHUTDOWN begin");
+        gw_wifi_save();
         gw_net_stop();   // no new requests, nothing half-sent
         gw_sd_stop();    // the card is unmounted and unpowered before the box is
         step = 1;
@@ -270,27 +273,51 @@ static void power_task(void *arg)
     }
 }
 
+// The button has no interrupt line, so it's polled: often enough that a quick
+// press isn't missed, and faster for the second look that confirms one.
+#define UI_POLL_MS 50
+#define UI_CONFIRM_MS 25
+#define UI_NO_BOARD_MS 1000
+
 static void ui_task(void *arg)
 {
     (void)arg;
+    lock();
+    gw_lights_flash(&s_lights, GW_LIGHT_POWER, gw_now_ms(), GW_LIGHT_GREET_MS);
+    unlock();
     for (;;) {
         uint32_t now = gw_now_ms();
-        bool raw;
         lock();
-        gw_light_mode_t pw = s_power.state == GW_PWR_RUNNING ? GW_LIGHT_ON
+        gw_light_mode_t pw = s_power.state == GW_PWR_RUNNING ? GW_LIGHT_BLIP
                            : s_power.state == GW_PWR_SHUTTING_DOWN ? GW_LIGHT_FAST
                            : s_power.state == GW_PWR_NO_CONTROLLER ? GW_LIGHT_SLOW : GW_LIGHT_OFF;
         gw_lights_set(&s_lights, GW_LIGHT_POWER, pw);
+        if (pw != GW_LIGHT_BLIP) gw_lights_flash(&s_lights, GW_LIGHT_POWER, now, 0);   // it has news
         bool fault = s_status.faults || s_power.state == GW_PWR_NO_CONTROLLER;
-        gw_lights_set(&s_lights, GW_LIGHT_FAULT, fault ? GW_LIGHT_ON : GW_LIGHT_OFF);
-        gw_lights_update(&s_lights, now);
-        if (gw_lights_read_button(&s_lights, &raw) == GW_OK && gw_button_feed(&s_button, raw)) {
+        gw_lights_set(&s_lights, GW_LIGHT_FAULT, fault ? GW_LIGHT_SLOW : GW_LIGHT_OFF);
+        uint8_t lit = gw_lights_lit(&s_lights, now);
+        uint32_t wait = gw_lights_next_ms(&s_lights, now, UI_POLL_MS);
+        unlock();
+
+        // The bus is used outside the lock: the node and the web server take it
+        // for every packet, and shouldn't wait for an I2C transfer.
+        bool raw;
+        if (gw_lights_show(&s_lights, lit) != GW_OK || gw_lights_read_button(&s_lights, &raw) != GW_OK) {
+            wait = UI_NO_BOARD_MS;
+        } else if (gw_button_feed(&s_button, raw)) {
+            lock();
             s_status.button_presses = s_button.presses;
             gw_lights_flash(&s_lights, GW_LIGHT_ACTIVITY, now, 150);
+            gw_lights_flash(&s_lights, GW_LIGHT_POWER, now, GW_LIGHT_GREET_MS);
+            unlock();
+            gw_wifi_press();
             ESP_LOGI(TAG, "BUTTON press n=%lu", (unsigned long)s_button.presses);
+            wait = 0;
+        } else if (s_button.count && wait > UI_CONFIRM_MS) {
+            wait = UI_CONFIRM_MS;
         }
-        unlock();
-        vTaskDelay(pdMS_TO_TICKS(25));
+        TickType_t ticks = pdMS_TO_TICKS(wait);
+        vTaskDelay(ticks ? ticks : 1);
     }
 }
 
@@ -376,6 +403,14 @@ static void rns_task(void *arg)
 void app_main(void)
 {
     s_lock = xSemaphoreCreateMutex();
+#if CONFIG_PM_ENABLE
+    // 80 MHz is as low as the radios allow: WiFi and the buses need the 80 MHz
+    // peripheral clock, which slows down with the CPU below that. No light
+    // sleep: the node and the radio's interrupt line are still polled.
+    esp_pm_config_t pm = {.max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ, .min_freq_mhz = 80};
+    if (esp_pm_configure(&pm) == ESP_OK) ESP_LOGI(TAG, "CPU %d MHz, %d when idle", pm.max_freq_mhz, pm.min_freq_mhz);
+    else ESP_LOGW(TAG, "CPU can't slow down when idle");
+#endif
     ESP_ERROR_CHECK(gw_board_init());
     // Take the hold before anything writes flash. Charging needs nothing:
     // charge-off is an input until told otherwise, and R5 holds the charger on.
@@ -400,5 +435,20 @@ void app_main(void)
     if (s_power.state != GW_PWR_SHUTTING_DOWN) {
         gw_net_start();
         gw_sd_start();
+#if CONFIG_GW_PROFILE_RELAY
+        bool relay = true;
+#else
+        bool relay = false;
+#endif
+        uint32_t hold_ms = CONFIG_GW_WIFI_HOLD_S * 1000u;
+        float miss_j = CONFIG_GW_WIFI_MISS_J;
+#if CONFIG_GW_TEST_HOOKS
+        if (test_options() & 0x02) {   // seconds, not minutes; and eager to save, so 10 s of quiet is enough
+            relay = true;
+            hold_ms = 5000;
+            miss_j = 1;
+        }
+#endif
+        if (relay) gw_wifi_manage(hold_ms, miss_j);
     }
 }

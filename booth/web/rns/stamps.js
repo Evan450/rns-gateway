@@ -12,11 +12,13 @@
 // slightly stricter nodes accept us too), path requests 15.8, and link requests
 // whatever the destination announced.
 import { concat, random } from "./bytes.js";
-import { sha256, StampMiner } from "./sha256.js";
+import { sha256 } from "./sha256.js";
+import { newMiner } from "./sha256-simd.js";
 
 export const COST_FP_BITS = 8, COST_FP = 256, MANTISSA_BITS = 33, STAMP_COST_CAP = 100;
 export const STAMP_LENGTH = 14;
 export const DESTINATION_COST = 23.5, DESTINATION_VALUE = 25.0, PR_COST = 15.8, LR_COST = 12.5;
+const WORKER_COST = 18;   // below this it's done in less time than workers take to start
 
 export const TAB = Array.from({ length: COST_FP }, (_, f) => BigInt(Math.floor(2 ** MANTISSA_BITS * 2 ** (f / COST_FP))));
 
@@ -59,23 +61,24 @@ export function stampValid(stamp, cost, material) {
 const now = () => (globalThis.performance ? performance.now() : Date.now());
 
 /**
- * Mines a stamp. In a browser it spreads the work over Web Workers, one per
- * core; elsewhere (tests under Node) it runs in slices on this thread.
+ * Mines a stamp. In a browser it spreads a big one over Web Workers, one per
+ * core. Small ones, and all of them under Node, run in slices on this thread:
+ * each worker asks the box for its files, and a small stamp takes milliseconds.
  * onProgress(attempts) is called a few times a second. Resolves to the stamp.
  */
 export async function mine(material, cost, { stampLen = STAMP_LENGTH, onProgress, signal, workers } = {}) {
   const target = targetWords(cost);
   const nWorkers = workers ?? (typeof Worker !== "undefined" ? Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)) : 0);
-  if (nWorkers > 0) return mineInWorkers(material, target, stampLen, nWorkers, onProgress, signal);
+  if (nWorkers > 0 && cost >= WORKER_COST) return mineInWorkers(material, target, stampLen, nWorkers, onProgress, signal);
 
-  const miner = new StampMiner(material, stampLen, target, random(stampLen));
+  const miner = newMiner(material, stampLen, target, random(stampLen));
   let attempts = 0, last = now();
   for (;;) {
     if (signal?.aborted) throw new DOMException("stamp mining cancelled", "AbortError");
     const s = miner.run(20000);
     attempts += 20000;
     if (s) return s;
-    if (now() - last > 200) {
+    if (now() - last > 50) {
       onProgress?.(attempts);
       last = now();
       await new Promise((r) => setTimeout(r, 0));

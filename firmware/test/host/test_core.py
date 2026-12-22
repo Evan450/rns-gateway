@@ -7,7 +7,7 @@ import pytest
 # gw_power_state_t / gw_power_event_t, as in gw_power.h
 NO_CONTROLLER, RUNNING, SHUTTING_DOWN, RELEASED = range(4)
 EV_NONE, EV_HOLDING, EV_SHUTDOWN, EV_RELEASED, EV_RESTART, EV_RESTORED = range(6)
-OFF, ON, SLOW, FAST = range(4)
+OFF, ON, SLOW, FAST, BLIP = range(5)
 NACK, BAD = -1, -3
 
 
@@ -205,6 +205,33 @@ def test_light_modes_on_the_real_pins(rig):
     assert rig.board.lit() == [True, False, False, True]
     lib.host_lights_update(700)                    # fast off at 625-749
     assert rig.board.lit() == [True, False, False, False]
+
+
+def test_lights_that_stay_for_days_are_nearly_always_dark(rig):
+    """8.7 mA each while lit, and the box runs on 75 mA with its WiFi off."""
+    lib = rig.lib
+    for mode, most in ((BLIP, 0.1), (SLOW, 1.0)):   # mA on average
+        lib.host_lights_init()
+        lib.host_lights_set(0, mode)
+        lit = sum(lib.host_lights_lit(t) for t in range(20_000))
+        assert 0 < 8.7 * lit / 20_000 <= most
+
+
+def test_the_ui_task_never_sleeps_through_a_light_change(rig):
+    lib = rig.lib
+    lib.host_lights_init()
+    for which, mode in enumerate((BLIP, OFF, SLOW, FAST)):
+        lib.host_lights_set(which, mode)
+    lib.host_lights_flash(1, 0, 333)
+    lib.host_lights_flash(0, 0, 4010)      # ends inside a blip, so Power goes off with the blip
+    t = 0
+    while t < 9000:
+        step = lib.host_lights_next(t, 500)
+        assert 1 <= step <= 500
+        assert {lib.host_lights_lit(u) for u in range(t, t + step)} == {lib.host_lights_lit(t)}
+        t += step
+    lib.host_lights_init()
+    assert lib.host_lights_next(0, 500) == 500   # nothing to do: as long as it may
 
 
 def test_activity_flash_and_no_redundant_writes(rig):
