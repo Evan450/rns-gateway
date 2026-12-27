@@ -1,0 +1,127 @@
+From: rns-gateway
+Subject: Clear the jobs lock on every way out of Transport::inbound
+
+Transport::inbound sets _jobs_locked, and jobs() and stamp_tick() do
+nothing while it is set. Several early returns left it set: a failed
+unpack (any frame of 3 to 18 bytes, or a header-2 frame under 35), a
+cached-packet replay and a link request dropped while clamping its MTU,
+as does any exception thrown out of inbound. Link upkeep, receipt
+timeouts, announce retransmits, path requests and stamp mining then
+stopped until a later packet cleared the lock. Python RNS 1.6.2 clears
+it before returning on a failed unpack (Transport.py inbound). A guard
+now clears it however inbound returns. Reported upstream as issue 123;
+test_inbound_lock fails without this patch.
+---
+diff --git a/src/microReticulum/Transport.cpp b/src/microReticulum/Transport.cpp
+--- a/src/microReticulum/Transport.cpp
++++ b/src/microReticulum/Transport.cpp
+@@ -2019,6 +2019,12 @@ TRACEF("path_request_conditions=%u", path_request_conditions);
+ 	}
+ 
+ 	_jobs_locked = true;
++	// Clear the lock on every way out, early returns and exceptions included.
++	// Python RNS clears it before returning on a failed unpack; here a frame
++	// too short for its header (3 to 18 bytes, or under 35 for header 2), a
++	// cached-packet replay or a dropped link request left it set, and jobs()
++	// and stamp_tick() then did nothing until a later packet cleared it.
++	struct JobsUnlock { ~JobsUnlock() { _jobs_locked = false; } } jobs_unlock;
+ 
+ 	Packet packet(Destination(Type::NONE), raw);
+ 	if (!packet.unpack()) {
+diff --git a/src/microReticulum/Transport.h b/src/microReticulum/Transport.h
+--- a/src/microReticulum/Transport.h
++++ b/src/microReticulum/Transport.h
+@@ -365,6 +365,9 @@ namespace RNS {
+ 		static void jobs();
+ 		// stamp generation + ready-stamp emission, pumped every loop tick
+ 		static void stamp_tick(uint64_t budget_ms = 0);
++		// True while inbound() is handling a packet, when jobs() and
++		// stamp_tick() stand aside. Tests check it is never left set.
++		static bool jobs_locked() { return _jobs_locked; }
+ 
+ 		// Queues a destination announce stamp for background
+ 		// generation. When the stamp is ready, the pending announce is
+diff --git a/test/test_inbound_lock/test_inbound_lock.cpp b/test/test_inbound_lock/test_inbound_lock.cpp
+new file mode 100644
+--- /dev/null
++++ b/test/test_inbound_lock/test_inbound_lock.cpp
+@@ -0,0 +1,79 @@
++#include <unity.h>
++
++#include "microReticulum.h"
++
++// Transport::inbound() sets _jobs_locked while it handles a packet, and
++// jobs() and stamp_tick() do nothing while it is set. Every way out of
++// inbound() must clear it again, or one malformed frame stops link upkeep,
++// receipt timeouts, announce retransmits, path requests and stamp mining
++// until some later packet happens to clear it (issue 123).
++
++class NullInterface : public RNS::InterfaceImpl {
++public:
++	NullInterface() : RNS::InterfaceImpl("NullInterface") { _OUT = true; _IN = true; }
++	virtual bool send_outgoing(const RNS::Bytes& data) { return true; }
++};
++
++static RNS::Interface iface({RNS::Type::NONE});
++
++static RNS::Bytes filled(size_t len, uint8_t flags) {
++	RNS::Bytes b;
++	for (size_t i = 0; i < len; i++) b.append((uint8_t)(i == 0 ? flags : 0x11));
++	return b;
++}
++
++void testShortFramesLeaveTheJobsUnlocked() {
++	// 3 bytes is the shortest frame inbound() takes past its own size check;
++	// 18 is one short of the 19-byte header
++	for (size_t len = 3; len < RNS::Type::Reticulum::HEADER_MINSIZE; len++) {
++		RNS::Transport::inbound(filled(len, 0x00), iface);
++		TEST_ASSERT_FALSE_MESSAGE(RNS::Transport::jobs_locked(), "short header-1 frame left the jobs locked");
++	}
++}
++
++void testShortHeader2FramesLeaveTheJobsUnlocked() {
++	// Flags bit 6: a transport id comes first, so 35 bytes are needed
++	for (size_t len = RNS::Type::Reticulum::HEADER_MINSIZE; len < RNS::Type::Reticulum::HEADER_MAXSIZE; len++) {
++		RNS::Transport::inbound(filled(len, 0x40), iface);
++		TEST_ASSERT_FALSE_MESSAGE(RNS::Transport::jobs_locked(), "short header-2 frame left the jobs locked");
++	}
++}
++
++void testAWellFormedPacketLeavesTheJobsUnlocked() {
++	// A DATA packet to a destination nobody here has: dropped after the filter
++	RNS::Transport::inbound(filled(40, 0x00), iface);
++	TEST_ASSERT_FALSE(RNS::Transport::jobs_locked());
++}
++
++void setUp(void) {}
++void tearDown(void) {}
++
++int runUnityTests(void) {
++	// inbound() returns before taking the lock if there is no identity
++	static RNS::Identity transport_identity(true);
++	RNS::Transport::identity(transport_identity);
++	iface = new NullInterface();
++	RNS::Transport::register_interface(iface);
++
++	UNITY_BEGIN();
++	RUN_TEST(testShortFramesLeaveTheJobsUnlocked);
++	RUN_TEST(testShortHeader2FramesLeaveTheJobsUnlocked);
++	RUN_TEST(testAWellFormedPacketLeavesTheJobsUnlocked);
++	return UNITY_END();
++}
++
++int main(void) {
++	return runUnityTests();
++}
++
++#ifdef ARDUINO
++void setup() {
++	delay(2000);
++	runUnityTests();
++}
++void loop() {}
++#endif
++
++void app_main() {
++	runUnityTests();
++}

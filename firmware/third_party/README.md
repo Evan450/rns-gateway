@@ -4,7 +4,7 @@ Third-party sources the firmware builds against: fetched at pinned commits, patc
 
 | Library | Commit | Licence | Patches |
 |---|---|---|---|
-| [microReticulum](https://github.com/attermann/microReticulum) | `395eb2e`, head of [pull request 117](https://github.com/attermann/microReticulum/pull/117) (stamps), on master `5dd9af9` | Apache-2.0 | 0001–0005 |
+| [microReticulum](https://github.com/attermann/microReticulum) | `395eb2e`, head of [pull request 117](https://github.com/attermann/microReticulum/pull/117) (stamps), on master `5dd9af9` | Apache-2.0 | 0001–0007 |
 | [Crypto](https://github.com/attermann/Crypto) (fork of rweather's arduinolibs Crypto) | `984dc89` | MIT | 0001 |
 | [microStore](https://github.com/attermann/microStore) | `d5282e6` | Apache-2.0 | none |
 | [MsgPack](https://github.com/hideakitai/MsgPack) | `1f552c3` (v0.4.2) | MIT | none |
