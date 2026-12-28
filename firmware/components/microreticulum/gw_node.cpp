@@ -18,6 +18,7 @@
 // Log lines tagged "rns" that start "RNS NODE", "RNS BOOTH", "RNS UPLINK",
 // "RNS LORA" or "RNS REPLAY" are a stable interface: the sim tests read them.
 #include "gw_node.h"
+#include "gw_rnsframe.h"
 
 #include <cerrno>
 #include <cstring>
@@ -261,9 +262,11 @@ private:
         for (int i = 0; i < n; i++) {
             uint8_t b = p[i];
             if (b == HDLC_FLAG) {
-                // A flag ends one frame and starts the next. Python RNS
-                // ignores anything too short to be a packet; so do we.
-                if (_in_frame && _rx.size() > 2) handle_incoming(Bytes(_rx.data(), _rx.size()));
+                // A flag ends one frame and starts the next. Anything too
+                // short for a Reticulum header is dropped here: microReticulum
+                // would stall its housekeeping on it (gw_rnsframe.h).
+                if (_in_frame && gw_rns_frame_ok(_rx.data(), _rx.size()))
+                    handle_incoming(Bytes(_rx.data(), _rx.size()));
                 _rx.clear();
                 _in_frame = true;
                 _escaped = false;
@@ -337,7 +340,10 @@ protected:
             ESP_LOGI(TAG, "RNS LORA rx len=%u rssi=%d snr=%d", (unsigned)n, _m.stats.last_rssi,
                      _m.stats.last_snr_x4 / 4);
             if (s_cfg.activity) s_cfg.activity();
-            handle_incoming(Bytes(buf, n));
+            // Noise and other radios' frames can be any length; only a
+            // whole Reticulum header goes on to the stack (gw_rnsframe.h)
+            if (gw_rns_frame_ok(buf, n)) handle_incoming(Bytes(buf, n));
+            else ESP_LOGI(TAG, "RNS LORA dropped len=%u: shorter than a Reticulum header", (unsigned)n);
         }
         if (_m.peeking != _was_peeking) {
             _was_peeking = _m.peeking;
@@ -522,7 +528,13 @@ static bool enqueue(Ev ev, int client, const uint8_t *data, size_t len)
 extern "C" bool gw_booth_open(int client) { return enqueue(Ev::open, client, nullptr, 0); }
 extern "C" bool gw_booth_packet(int client, const uint8_t *data, size_t len)
 {
-    return len > 0 && enqueue(Ev::packet, client, data, len);
+    // A visitor's page can send anything; a frame too short to be a
+    // Reticulum packet would stall the stack's housekeeping (gw_rnsframe.h)
+    if (!gw_rns_frame_ok(data, len)) {
+        ESP_LOGD(TAG, "RNS BOOTH dropped a %u-byte frame: shorter than a Reticulum header", (unsigned)len);
+        return false;
+    }
+    return enqueue(Ev::packet, client, data, len);
 }
 extern "C" void gw_booth_close(int client) { enqueue(Ev::close, client, nullptr, 0); }
 
